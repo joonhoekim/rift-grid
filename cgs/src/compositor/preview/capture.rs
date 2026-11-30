@@ -2061,8 +2061,10 @@ impl DesktopSnapshot {
                         state.finished = true;
                         if size == objc2_core_graphics::CGDisplayBounds(display_id).size {
                             state.image = unsafe { Retained::retain(image) };
+                        } else {
+                            state.error = Some("display changed during capture".into());
                         }
-                        if state.image.is_none() {
+                        if state.image.is_none() && state.error.is_none() {
                             state.error = Some(
                                 unsafe { error.as_ref() }
                                     .map(ToString::to_string)

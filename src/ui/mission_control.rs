@@ -1442,12 +1442,15 @@ struct DesktopBackground {
     picture: Option<std::path::PathBuf>,
     /// When the capture held, or the one on its way, was asked for.
     taken: std::time::SystemTime,
+    failed: Option<Instant>,
     snapshot: Option<cgs::compositor::preview::DesktopSnapshot>,
     image: Option<Retained<CGImage>>,
 }
 
 impl DesktopBackgrounds {
-    pub(crate) fn sync(&mut self, mtm: MainThreadMarker, wake: &Sender) {
+    /// `aged` also captures again what is only old; not while the Overview opens,
+    /// when the previews need the capture budget.
+    pub(crate) fn sync(&mut self, mtm: MainThreadMarker, wake: &Sender, aged: bool) {
         if !CGPreflightScreenCaptureAccess() {
             return;
         }
@@ -1485,7 +1488,13 @@ impl DesktopBackgrounds {
                 let changed = super::wallpaper::changed_at(picture.as_deref());
                 entry.picture == picture
                     && (entry.snapshot.is_some()
-                        || !super::wallpaper::stale(entry.taken, changed, now))
+                        && !super::wallpaper::outdated(entry.taken, changed, now)
+                        || entry.failed.is_some_and(|at| at.elapsed().as_secs() < 5)
+                        || !if aged {
+                            super::wallpaper::stale(entry.taken, changed, now)
+                        } else {
+                            super::wallpaper::outdated(entry.taken, changed, now)
+                        })
             }) {
                 continue;
             }
@@ -1506,6 +1515,7 @@ impl DesktopBackgrounds {
                     scale,
                     picture,
                     taken: now,
+                    failed: None,
                     snapshot: Some(snapshot),
                     image: None,
                 }),
@@ -1522,11 +1532,15 @@ impl DesktopBackgrounds {
             match pending.take_image() {
                 Ok(Some(captured)) => {
                     entry.image = Some(captured);
+                    entry.failed = None;
                     entry.snapshot = None;
                 }
                 Err(error) => {
                     tracing::warn!(display_id, ?error, "Desktop background unavailable");
                     entry.snapshot = None;
+                    // The image held is an earlier one: try again in a while.
+                    entry.taken = std::time::SystemTime::UNIX_EPOCH;
+                    entry.failed = Some(Instant::now());
                 }
                 Ok(None) => {}
             }

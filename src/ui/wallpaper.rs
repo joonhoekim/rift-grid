@@ -41,7 +41,8 @@ pub(crate) fn outdated(taken: SystemTime, changed: Option<SystemTime>, now: Syst
 
 /// Whether to capture again: `outdated`, or old.
 pub(crate) fn stale(taken: SystemTime, changed: Option<SystemTime>, now: SystemTime) -> bool {
-    outdated(taken, changed, now) || now.duration_since(taken).is_ok_and(|age| age >= MAX_AGE)
+    // A capture yet to come: the clock was set back.
+    outdated(taken, changed, now) || now.duration_since(taken).map_or(true, |age| age >= MAX_AGE)
 }
 
 /// Call `changed` when the wallpaper settings are written, and once more when the
@@ -51,8 +52,8 @@ pub(crate) fn watch(changed: impl Fn() + Send + Sync + 'static) -> notify::Resul
     let Some(settings) = SETTINGS.as_deref() else { return Ok(()) };
     let Some(folder) = settings.parent() else { return Ok(()) };
     let changed = std::sync::Arc::new(changed);
-    // One write comes as several events.
-    let settling = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // The fade to wait out is the last write's.
+    let writes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         use std::sync::atomic::Ordering;
         let written = event.is_ok_and(|event| {
@@ -63,14 +64,14 @@ pub(crate) fn watch(changed: impl Fn() + Send + Sync + 'static) -> notify::Resul
             return;
         }
         changed();
-        if !settling.swap(true, Ordering::AcqRel) {
-            let (changed, settling) = (changed.clone(), settling.clone());
-            std::thread::spawn(move || {
-                std::thread::sleep(SETTLE + Duration::from_millis(200));
-                settling.store(false, Ordering::Release);
+        let write = writes.fetch_add(1, Ordering::AcqRel) + 1;
+        let (changed, writes) = (changed.clone(), writes.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(SETTLE + Duration::from_millis(200));
+            if writes.load(Ordering::Acquire) == write {
                 changed();
-            });
-        }
+            }
+        });
     })?;
     watcher.watch(folder, RecursiveMode::NonRecursive)?;
     std::mem::forget(watcher);
@@ -97,6 +98,6 @@ mod tests {
         let at = |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
         assert!(!stale(at(100), None, at(159)));
         assert!(stale(at(100), None, at(160)));
-        assert!(!stale(at(200), None, at(100)), "the clock was set back");
+        assert!(stale(at(200), None, at(100)), "the clock was set back");
     }
 }

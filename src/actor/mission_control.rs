@@ -269,7 +269,7 @@ impl MissionControlActor {
         }
         settings.keys = None;
         let mut backgrounds = DesktopBackgrounds::default();
-        backgrounds.sync(mtm, &tx);
+        backgrounds.sync(mtm, &tx, true);
         let wake = tx.clone();
         if let Err(error) =
             crate::ui::wallpaper::watch(move || wake.send(Event::WallpaperChanged))
@@ -364,7 +364,7 @@ impl MissionControlActor {
         }
         super::home::send(super::home::Event::Close);
         self.home_after = None;
-        self.backgrounds.sync(self.mtm, &self.tx);
+        self.backgrounds.sync(self.mtm, &self.tx, false);
         crate::ui::mission_control::open_whole(whole);
         self.session = OverviewSession::new(
             &self.reactor,
@@ -446,7 +446,7 @@ impl MissionControlActor {
                 }
                 self.refresh_pending = false;
                 if let Some(session) = &mut self.session {
-                    self.backgrounds.sync(self.mtm, &self.tx);
+                    self.backgrounds.sync(self.mtm, &self.tx, true);
                     session.refresh(&displays, &workspaces, moved, &mut self.backgrounds);
                     self.stack_line_tx
                         .send(super::stack_line::Event::OverviewBounds(session.input_bounds()));
@@ -469,7 +469,7 @@ impl MissionControlActor {
                     }
                 }
             }
-            Event::WallpaperChanged => self.backgrounds.sync(self.mtm, &self.tx),
+            Event::WallpaperChanged => self.backgrounds.sync(self.mtm, &self.tx, true),
             Event::DesktopBackgroundReady(display) => {
                 if let Some(image) = self.backgrounds.image(display)
                     && let Some(session) = &self.session

@@ -29,8 +29,8 @@ use objc2_screen_capture_kit::{
     SCWindow,
 };
 
-use crate::ui::wallpaper;
 use crate::common::collections::HashMap;
+use crate::ui::wallpaper;
 
 pub mod edge;
 
@@ -47,8 +47,15 @@ impl<T> fmt::Debug for SendBox<T> {
 /// What the captures and timers report back to the reactor.
 #[derive(Debug)]
 pub enum Note {
-    Content(SendBox<Option<Retained<SCShareableContent>>>),
-    Wallpaper { display: u32, rect: CGRect, image: Option<SendBox<Image>> },
+    /// The list, and which displays it was asked for of.
+    Content(u64, SendBox<Option<Retained<SCShareableContent>>>),
+    Wallpaper {
+        display: u32,
+        rect: CGRect,
+        image: Option<SendBox<Image>>,
+        /// Which displays it is of, and when it was asked for.
+        asked: (u64, SystemTime),
+    },
     Window { generation: u64, window: u32, image: Option<SendBox<Image>> },
     /// Start the slide with whatever captures have arrived.
     Start(u64),
@@ -146,16 +153,21 @@ fn set_contents(layer: &CALayer, image: &CGImage) {
     unsafe { layer.setContents(Some(&*(image as *const CGImage as *const AnyObject))) };
 }
 
+/// How long to wait before asking again for what did not come.
+const RETRY: Duration = Duration::from_secs(2);
+
 /// What ScreenCaptureKit can capture, fetched ahead of time: asking for it takes
 /// longer than a slide can wait.
 #[derive(Default)]
 pub struct Shareable {
+    /// When each display's wallpaper was last asked for.
+    asked: HashMap<u32, Instant>,
     content: Option<Retained<SCShareableContent>>,
     windows: HashMap<u32, Retained<SCWindow>>,
     fetched: Option<Instant>,
     fetching: bool,
-    /// What is being fetched was asked for before the displays changed.
-    outdated: bool,
+    /// Goes up when the displays change.
+    epoch: u64,
     wallpapers: HashMap<u32, (CGRect, Image, SystemTime)>,
 }
 
@@ -164,6 +176,8 @@ impl Shareable {
 
     /// Whether what was fetched is older than `age`, and nothing is on its way.
     pub fn wants(&self, age: Duration) -> bool {
+        // With no list at all there are no slides: ask again soon.
+        let age = if self.content.is_some() { age } else { age.min(RETRY) };
         !self.fetching && self.fetched.is_none_or(|at| at.elapsed() >= age)
     }
 
@@ -179,15 +193,17 @@ impl Shareable {
         self.content = None;
         self.windows.clear();
         self.wallpapers.clear();
+        self.epoch += 1;
         self.fetched = None;
-        self.outdated = self.fetching;
+        self.fetching = false;
     }
 
     pub fn refresh(&mut self, send: impl Fn(Note) + Send + 'static) {
         self.fetching = true;
+        let epoch = self.epoch;
         let callback = RcBlock::new(move |content: *mut SCShareableContent, _: *mut NSError| {
             let content = unsafe { Retained::retain(content) };
-            send(Note::Content(SendBox(content)));
+            send(Note::Content(epoch, SendBox(content)));
         });
         unsafe {
             SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
@@ -213,11 +229,15 @@ impl Shareable {
         fetched
     }
 
-    pub fn set_content(&mut self, content: Option<Retained<SCShareableContent>>) {
-        self.fetching = false;
-        if std::mem::take(&mut self.outdated) {
-            return;
+    /// What `refresh` asked for, unless the displays changed since.
+    pub fn refreshed(&mut self, epoch: u64, content: Option<Retained<SCShareableContent>>) {
+        if epoch == self.epoch {
+            self.fetching = false;
+            self.set_content(content);
         }
+    }
+
+    fn set_content(&mut self, content: Option<Retained<SCShareableContent>>) {
         self.fetched = Some(Instant::now());
         if let Some(content) = content {
             self.windows = unsafe { content.windows() }
@@ -279,10 +299,12 @@ impl Shareable {
         self.wallpapers.get(&display).filter(|(r, ..)| *r == rect).map(|(_, image, _)| image)
     }
 
-    /// Let go of the wallpapers captured before the latest change.
-    pub fn drop_outdated_wallpapers(&mut self) {
-        let (changed, now) = (wallpaper::changed_at(None), SystemTime::now());
-        self.wallpapers.retain(|_, (_, _, taken)| !wallpaper::outdated(*taken, changed, now));
+    /// Whether the display's wallpaper is from before the latest change.
+    /// Not right after one was asked for, which may have failed.
+    pub fn wallpaper_outdated(&self, display: u32) -> bool {
+        self.asked.get(&display).is_none_or(|at| at.elapsed() >= RETRY) && self.wallpapers.get(&display).is_some_and(|(_, _, taken)| {
+            wallpaper::outdated(*taken, wallpaper::changed_at(None), SystemTime::now())
+        })
     }
 
     /// Whether the display's wallpaper is worth capturing again.
@@ -293,16 +315,26 @@ impl Shareable {
         })
     }
 
-    pub fn set_wallpaper(&mut self, display: u32, rect: CGRect, image: Option<Image>) {
-        if let Some(image) = image {
-            self.wallpapers.insert(display, (rect, image, SystemTime::now()));
+    /// Keep a capture asked for at `taken`, unless the displays changed since.
+    pub fn set_wallpaper(
+        &mut self,
+        display: u32,
+        rect: CGRect,
+        image: Option<Image>,
+        (epoch, taken): (u64, SystemTime),
+    ) {
+        if let Some(image) = image
+            && epoch == self.epoch
+            && self.wallpapers.get(&display).is_none_or(|(_, _, held)| *held <= taken)
+        {
+            self.wallpapers.insert(display, (rect, image, taken));
         }
     }
 
     /// Capture the wallpaper behind the display's `rect`. False when there is no
     /// wallpaper window to capture.
     pub fn capture_wallpaper(
-        &self,
+        &mut self,
         display: u32,
         rect: CGRect,
         scale: f64,
@@ -334,9 +366,11 @@ impl Shareable {
         };
         let config = configuration(rect.size, scale);
         unsafe { config.setSourceRect(rect) };
+        self.asked.insert(display, Instant::now());
+        let asked = (self.epoch, SystemTime::now());
         let callback = RcBlock::new(move |image: *mut CGImage, _: *mut NSError| {
             let image = std::ptr::NonNull::new(image).map(|i| unsafe { CFRetained::retain(i) });
-            send(Note::Wallpaper { display, rect, image: image.map(SendBox) });
+            send(Note::Wallpaper { display, rect, image: image.map(SendBox), asked });
         });
         unsafe {
             SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(

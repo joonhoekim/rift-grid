@@ -49,6 +49,8 @@ pub(super) struct GridMotionManager {
     hud: Option<Hud>,
     edge: Option<EdgeGlow>,
     edge_generation: u64,
+    /// Each display's id, bounds and scale.
+    displays: Vec<(u32, CGRect, f64)>,
     /// Whether the last command ran into the grid's end.
     hit_edge: bool,
 }
@@ -85,6 +87,8 @@ struct Pending {
     sizes: HashMap<u32, CGSize>,
     waiting: usize,
     wallpaper: bool,
+    /// An answer to an earlier request than this is not the one waited for.
+    asked: std::time::SystemTime,
 }
 
 /// The current cell of a display, and its windows, before a command.
@@ -171,20 +175,21 @@ impl Reactor {
     /// Let go of what was captured of the displays as they were, when one changes
     /// its size or scale, or comes or goes.
     fn grid_motion_displays(&mut self, screens: &[crate::sys::screen::ScreenInfo]) {
-        let old = &self.space_state.screens;
-        let same = old.len() == screens.len()
-            && screens.iter().all(|s| {
-                old.iter().any(|o| {
-                    o.id == s.id && o.frame == s.frame && o.backing_scale == s.backing_scale
-                })
-            });
-        if same {
+        // The whole display: the usable area also changes with the Dock.
+        let displays: Vec<_> = screens
+            .iter()
+            .map(|s| (s.id.as_u32(), CGDisplayBounds(s.id.as_u32()), s.backing_scale))
+            .collect();
+        let manager = &mut self.grid_motion_manager;
+        if manager.displays == displays {
             return;
         }
-        let manager = &mut self.grid_motion_manager;
+        manager.displays = displays;
         manager.shareable.displays_changed();
         manager.pan = None;
         manager.pending = None;
+        manager.hud = None;
+        manager.edge = None;
     }
 
     /// Keep the list of capturable windows fresh enough for the next slide, so
@@ -218,7 +223,7 @@ impl Reactor {
                 ),
                 screen.frame.size,
             );
-            let shareable = &self.grid_motion_manager.shareable;
+            let shareable = &mut self.grid_motion_manager.shareable;
             if shareable.wants_wallpaper(display, local) {
                 shareable.capture_wallpaper(
                     display,
@@ -450,8 +455,10 @@ impl Reactor {
             self.grid_motion_manager.shareable.expire();
         }
         let manager = &mut self.grid_motion_manager;
-        manager.shareable.drop_outdated_wallpapers();
-        let wallpaper = manager.shareable.wallpaper(display, local).is_none()
+        let outdated = manager.shareable.wallpaper_outdated(display);
+        // The old image stays for this slide, should the new one not come in time.
+        let asked = std::time::SystemTime::now();
+        let wallpaper = (outdated || manager.shareable.wallpaper(display, local).is_none())
             && manager.shareable.capture_wallpaper(display, local, scale, send.clone());
         if let Some(pan) = manager.pan.as_mut().filter(|_| going) {
             pan.continue_as(generation);
@@ -531,6 +538,7 @@ impl Reactor {
             sizes,
             waiting,
             wallpaper,
+            asked,
         });
         // Never before the windows are given their new frames, which happens
         // after this returns: the slide places the cell's windows by them.
@@ -644,14 +652,14 @@ impl Reactor {
         let Event::GridMotion(note) = event else { return Err(event) };
         let manager = &mut self.grid_motion_manager;
         match note {
-            Note::Content(content) => {
-                manager.shareable.set_content(content.0);
+            Note::Content(epoch, content) => {
+                manager.shareable.refreshed(epoch, content.0);
                 self.grid_motion_warm();
             }
-            Note::Wallpaper { display, rect, image } => {
-                manager.shareable.set_wallpaper(display, rect, image.map(|i| i.0));
+            Note::Wallpaper { display, rect, image, asked } => {
+                manager.shareable.set_wallpaper(display, rect, image.map(|i| i.0), asked);
                 let ready = manager.pending.as_mut().and_then(|p| {
-                    if p.display != display || !p.wallpaper {
+                    if p.display != display || !p.wallpaper || asked.1 < p.asked {
                         return None;
                     }
                     p.wallpaper = false;
