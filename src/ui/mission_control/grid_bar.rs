@@ -179,6 +179,10 @@ impl GridBar {
     /// Whether `local`, a point in the parent, is on the bar.
     pub(crate) fn contains(&self, local: CGPoint) -> bool { contains(self.frame, local) }
 
+    /// How deep the top edge that pans the overview under a dragged window is
+    /// at `x`, for an edge `edge` deep elsewhere.
+    pub(crate) fn top_pan_edge(&self, x: f64, edge: f64) -> f64 { top_pan_edge(self.frame, x, edge) }
+
     fn within(&self, local: CGPoint) -> CGPoint {
         CGPoint::new(local.x - self.frame.origin.x, local.y - self.frame.origin.y)
     }
@@ -344,6 +348,16 @@ fn button_layer(button: &BarButton, frame: CGRect, scale: f64) -> Retained<CALay
     cell
 }
 
+/// Over the bar and a little beside it, only the strip above the bar pans, so
+/// that a window carried up to a grid button does not pan the overview away.
+fn top_pan_edge(bar: CGRect, x: f64, edge: f64) -> f64 {
+    if x < bar.origin.x - DROP_SLACK || x > bar.origin.x + bar.size.width + DROP_SLACK {
+        edge
+    } else {
+        edge.min(bar.origin.y)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +376,19 @@ mod tests {
         assert_eq!(buttons[0][0].origin.x, buttons[1][0].origin.x, "buttons line up");
         let last = buttons[0][2];
         assert!((bar.size.width - (last.origin.x + last.size.width) - PAD).abs() < 1e-9);
+    }
+
+    #[test]
+    fn only_the_strip_above_the_bar_pans_over_it() {
+        let (bar, _, _) = layout(1000.0, 30.0, &[3]);
+        let edge = 64.0;
+        let middle = bar.origin.x + bar.size.width / 2.0;
+        assert_eq!(top_pan_edge(bar, middle, edge), bar.origin.y);
+        assert_eq!(top_pan_edge(bar, bar.origin.x - DROP_SLACK, edge), bar.origin.y);
+        assert_eq!(top_pan_edge(bar, bar.origin.x - DROP_SLACK - 1.0, edge), edge);
+        assert_eq!(
+            top_pan_edge(bar, bar.origin.x + bar.size.width + DROP_SLACK + 1.0, edge),
+            edge
+        );
     }
 }

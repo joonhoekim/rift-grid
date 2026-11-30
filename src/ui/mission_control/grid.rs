@@ -465,6 +465,12 @@ impl DisplayOverview {
         bar.button(bar.button_at(local)?).map(|b| b.grid)
     }
 
+    /// How deep the top edge that pans under a dragged window is at `x`: less
+    /// over the grid buttons, which a window can be dropped on.
+    pub(super) fn top_pan_edge(&self, x: f64, edge: f64) -> f64 {
+        self.grid.bar.as_ref().map_or(edge, |bar| bar.top_pan_edge(x, edge))
+    }
+
     /// Whether `local` is on the grid buttons.
     fn on_grid_row(&self, local: CGPoint) -> bool {
         self.grid.bar.as_ref().is_some_and(|bar| bar.contains(local))

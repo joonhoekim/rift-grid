@@ -3316,12 +3316,13 @@ impl OverviewSession {
             && drag.moved
         {
             let d = &mut self.displays[drag.destination];
-            let y = d.local(drag.point).y;
+            let CGPoint { x, y } = d.local(drag.point);
             let edge = 64.;
+            let top = d.top_pan_edge(x, edge);
             let velocity = if !contains(d.bounds, drag.point) {
                 0.
-            } else if y < edge {
-                -((edge - y) / edge).clamp(0., 1.)
+            } else if y < top {
+                -((top - y) / top).clamp(0., 1.)
             } else {
                 ((y - d.bounds.size.height + edge) / edge).clamp(0., 1.)
             };
