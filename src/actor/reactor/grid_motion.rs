@@ -145,6 +145,9 @@ impl Reactor {
         crate::ui::grid_motion::set_motion(settings);
         crate::ui::grid_motion::set_time_scale(self.config.settings.grid.motion.time_scale(reduce));
         crate::ui::mission_control::set_grid_settings(&self.config.settings.grid.overview);
+        if let Event::SpaceStateChanged(state) = event {
+            self.grid_motion_displays(&state.screens);
+        }
         self.grid_motion_prefetch(settings.pan);
         let Event::Command(Command::Layout(command)) = event else { return None };
         // Captures and timers report back through the reactor's own queue.
@@ -163,6 +166,25 @@ impl Reactor {
             .filter_map(|wid| self.state.windows.window(wid).map(|w| (wid, w.frame_monotonic)))
             .collect();
         Some(Before { space, workspace, windows })
+    }
+
+    /// Let go of what was captured of the displays as they were, when one changes
+    /// its size or scale, or comes or goes.
+    fn grid_motion_displays(&mut self, screens: &[crate::sys::screen::ScreenInfo]) {
+        let old = &self.space_state.screens;
+        let same = old.len() == screens.len()
+            && screens.iter().all(|s| {
+                old.iter().any(|o| {
+                    o.id == s.id && o.frame == s.frame && o.backing_scale == s.backing_scale
+                })
+            });
+        if same {
+            return;
+        }
+        let manager = &mut self.grid_motion_manager;
+        manager.shareable.displays_changed();
+        manager.pan = None;
+        manager.pending = None;
     }
 
     /// Keep the list of capturable windows fresh enough for the next slide, so

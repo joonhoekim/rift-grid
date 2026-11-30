@@ -153,6 +153,8 @@ pub struct Shareable {
     windows: HashMap<u32, Retained<SCWindow>>,
     fetched: Option<Instant>,
     fetching: bool,
+    /// What is being fetched was asked for before the displays changed.
+    outdated: bool,
     wallpapers: HashMap<u32, (CGRect, Image)>,
 }
 
@@ -169,6 +171,16 @@ impl Shareable {
 
     /// Wait out the age before asking again, as after a fetch.
     pub fn defer(&mut self) { self.fetched = Some(Instant::now()); }
+
+    /// The displays changed: drop the list and the wallpapers, which are of the
+    /// displays as they were, and fetch again at the next chance.
+    pub fn displays_changed(&mut self) {
+        self.content = None;
+        self.windows.clear();
+        self.wallpapers.clear();
+        self.fetched = None;
+        self.outdated = self.fetching;
+    }
 
     pub fn refresh(&mut self, send: impl Fn(Note) + Send + 'static) {
         self.fetching = true;
@@ -202,6 +214,9 @@ impl Shareable {
 
     pub fn set_content(&mut self, content: Option<Retained<SCShareableContent>>) {
         self.fetching = false;
+        if std::mem::take(&mut self.outdated) {
+            return;
+        }
         self.fetched = Some(Instant::now());
         if let Some(content) = content {
             self.windows = unsafe { content.windows() }
