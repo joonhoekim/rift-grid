@@ -40,6 +40,7 @@ New code lives in fork modules; upstream files only call into them.
 | `ui/settings/editors.rs` | `application_picker` and `application_icons` are `pub(super)`, for the Home page's hidden apps |
 | `Cargo.toml` | `objc2-screen-capture-kit`, which upstream dropped with its screenshot previews: the grid's slides capture windows with it |
 | `ui/settings/*` | The Grid, Cells, Focus (`Borders`) and Home categories (`Category`, `CATEGORIES`, `sidebar.rs`'s badge match, the page match in `pages.rs`, one block each in `search.rs`'s `MANUAL` and catalog), their pages in `grid_pages.rs`; `sidebar.rs` takes its order and groups from `grid_sidebar.rs` (subline's sections; `Category`'s order stays upstream's), and `search.rs`'s `grouped` heads results in that order; a grid section each on the Overview page (after the transitions, so its first field stays the one `native_tests.rs` edits), the Mouse & Trackpad page (after the workspace swipes) and the Menu Bar page; in `mod.rs`, `EndEditing` (`settings/editing.rs`), which ends a field's editing on a click elsewhere or when the window loses key, checked in `native_tests.rs` |
+| `ui/mission_control.rs` (wallpaper) | `DesktopBackgrounds::sync` drops a capture when the screen's picture is another one, and takes a new one, the old still showing, when `ui/wallpaper.rs` finds it stale, also at `Event::WallpaperChanged`. Upstream (after 0.8.6) compares the picture's URL too |
 
 ## cgs
 

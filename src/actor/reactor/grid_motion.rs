@@ -219,7 +219,7 @@ impl Reactor {
                 screen.frame.size,
             );
             let shareable = &self.grid_motion_manager.shareable;
-            if shareable.wallpaper(display, local).is_none() {
+            if shareable.wants_wallpaper(display, local) {
                 shareable.capture_wallpaper(
                     display,
                     local,
@@ -450,6 +450,7 @@ impl Reactor {
             self.grid_motion_manager.shareable.expire();
         }
         let manager = &mut self.grid_motion_manager;
+        manager.shareable.drop_outdated_wallpapers();
         let wallpaper = manager.shareable.wallpaper(display, local).is_none()
             && manager.shareable.capture_wallpaper(display, local, scale, send.clone());
         if let Some(pan) = manager.pan.as_mut().filter(|_| going) {

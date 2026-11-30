@@ -21,6 +21,8 @@ pub enum Event {
     },
     PumpPreviews,
     DesktopBackgroundReady(u32),
+    /// The wallpaper was changed: capture it before the Overview opens.
+    WallpaperChanged,
     ShowAll,
     /// Open on the whole grid, or close an open Overview whatever its stage.
     ToggleWhole,
@@ -268,6 +270,12 @@ impl MissionControlActor {
         settings.keys = None;
         let mut backgrounds = DesktopBackgrounds::default();
         backgrounds.sync(mtm, &tx);
+        let wake = tx.clone();
+        if let Err(error) =
+            crate::ui::wallpaper::watch(move || wake.send(Event::WallpaperChanged))
+        {
+            tracing::warn!(?error, "Wallpaper changes are not watched");
+        }
         Self {
             settings,
             shared,
@@ -461,6 +469,7 @@ impl MissionControlActor {
                     }
                 }
             }
+            Event::WallpaperChanged => self.backgrounds.sync(self.mtm, &self.tx),
             Event::DesktopBackgroundReady(display) => {
                 if let Some(image) = self.backgrounds.image(display)
                     && let Some(session) = &self.session

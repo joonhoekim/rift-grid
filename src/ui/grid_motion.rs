@@ -6,7 +6,7 @@
 //! of its windows where the layout puts them.
 
 use std::fmt;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use block2::RcBlock;
 use cgs::compositor::{
@@ -29,6 +29,7 @@ use objc2_screen_capture_kit::{
     SCWindow,
 };
 
+use crate::ui::wallpaper;
 use crate::common::collections::HashMap;
 
 pub mod edge;
@@ -155,7 +156,7 @@ pub struct Shareable {
     fetching: bool,
     /// What is being fetched was asked for before the displays changed.
     outdated: bool,
-    wallpapers: HashMap<u32, (CGRect, Image)>,
+    wallpapers: HashMap<u32, (CGRect, Image, SystemTime)>,
 }
 
 impl Shareable {
@@ -275,12 +276,26 @@ impl Shareable {
 
     /// The wallpaper behind the display's `rect`, kept from an earlier capture.
     pub fn wallpaper(&self, display: u32, rect: CGRect) -> Option<&Image> {
-        self.wallpapers.get(&display).filter(|(r, _)| *r == rect).map(|(_, image)| image)
+        self.wallpapers.get(&display).filter(|(r, ..)| *r == rect).map(|(_, image, _)| image)
+    }
+
+    /// Let go of the wallpapers captured before the latest change.
+    pub fn drop_outdated_wallpapers(&mut self) {
+        let (changed, now) = (wallpaper::changed_at(None), SystemTime::now());
+        self.wallpapers.retain(|_, (_, _, taken)| !wallpaper::outdated(*taken, changed, now));
+    }
+
+    /// Whether the display's wallpaper is worth capturing again.
+    pub fn wants_wallpaper(&self, display: u32, rect: CGRect) -> bool {
+        self.wallpapers.get(&display).is_none_or(|(r, _, taken)| {
+            *r != rect
+                || wallpaper::stale(*taken, wallpaper::changed_at(None), SystemTime::now())
+        })
     }
 
     pub fn set_wallpaper(&mut self, display: u32, rect: CGRect, image: Option<Image>) {
         if let Some(image) = image {
-            self.wallpapers.insert(display, (rect, image));
+            self.wallpapers.insert(display, (rect, image, SystemTime::now()));
         }
     }
 

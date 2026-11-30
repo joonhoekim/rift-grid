@@ -5,5 +5,6 @@ pub mod grid_motion;
 pub mod home;
 pub mod menu_bar;
 pub mod mission_control;
+pub(crate) mod wallpaper;
 
 pub mod settings;

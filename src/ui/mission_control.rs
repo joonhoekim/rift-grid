@@ -1439,6 +1439,9 @@ struct DesktopBackground {
     display_id: u32,
     size: CGSize,
     scale: f64,
+    picture: Option<std::path::PathBuf>,
+    /// When the capture held, or the one on its way, was asked for.
+    taken: std::time::SystemTime,
     snapshot: Option<cgs::compositor::preview::DesktopSnapshot>,
     image: Option<Retained<CGImage>>,
 }
@@ -1448,33 +1451,61 @@ impl DesktopBackgrounds {
         if !CGPreflightScreenCaptureAccess() {
             return;
         }
+        let workspace = NSWorkspace::sharedWorkspace();
         let screens: Vec<_> = NSScreen::screens(mtm)
             .iter()
             .filter_map(|screen| {
                 let display = screen.get_number().ok()?.as_u32();
+                let picture = workspace
+                    .desktopImageURLForScreen(&screen)
+                    .and_then(|url| url.path())
+                    .map(|path| std::path::PathBuf::from(path.to_string()));
                 Some((
                     display,
                     CGDisplayBounds(display).size,
                     screen.backingScaleFactor(),
+                    picture,
                 ))
             })
             .collect();
         self.0.retain(|entry| {
-            screens.contains(&(entry.display_id, entry.size, entry.scale))
-                && (entry.image.is_some() || entry.snapshot.is_some())
+            // Of another wallpaper, the picture itself is nearer until captured;
+            // when there is no such file any more, the old image is.
+            screens.iter().any(|(id, size, scale, picture)| {
+                (*id, *size, *scale) == (entry.display_id, entry.size, entry.scale)
+                    && (*picture == entry.picture
+                        || !picture.as_ref().is_some_and(|picture| picture.exists()))
+            }) && (entry.image.is_some() || entry.snapshot.is_some())
         });
-        for (display_id, size, scale) in screens {
-            if self.0.iter().any(|entry| entry.display_id == display_id) {
+        for (display_id, size, scale, picture) in screens {
+            let now = std::time::SystemTime::now();
+            let held = self.0.iter().position(|entry| entry.display_id == display_id);
+            if held.is_some_and(|i| {
+                let entry = &self.0[i];
+                let changed = super::wallpaper::changed_at(picture.as_deref());
+                entry.picture == picture
+                    && (entry.snapshot.is_some()
+                        || !super::wallpaper::stale(entry.taken, changed, now))
+            }) {
                 continue;
             }
             let wake = wake.clone();
             match cgs::compositor::preview::DesktopSnapshot::new(display_id, scale, move || {
                 wake.send(Event::DesktopBackgroundReady(display_id));
             }) {
+                // The old image shows until the new one is there.
+                Ok(snapshot) if held.is_some() => {
+                    let entry = &mut self.0[held.unwrap()];
+                    entry.picture = picture;
+                    entry.taken = now;
+                    entry.snapshot = Some(snapshot);
+                }
                 Ok(snapshot) => self.0.push(DesktopBackground {
                     display_id,
                     size,
                     scale,
+                    picture,
+                    taken: now,
                     snapshot: Some(snapshot),
                     image: None,
                 }),
