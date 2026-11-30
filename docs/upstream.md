@@ -45,13 +45,16 @@ New code lives in fork modules; upstream files only call into them.
 
 `cgs/` is cgs as published on crates.io, used through `[patch.crates-io]` in
 `Cargo.toml` (upstream keeps a `cgs` directory out of the workspace for the
-same). One fork commit changes it: the capture memory limits, constants in
+same). Two fork changes are in it. The capture memory limits, constants in
 `src/compositor/preview/capture.rs`, can be set with `cgs::set_capture_limits`
-(full-resolution previews need more). When upstream takes a newer cgs:
+(full-resolution previews need more). And in the same file `DesktopSnapshot`
+discovers afresh and gives up when the display's size changes on the way: cgs
+0.5.5 takes the list it last had, however old, and so captures the wallpaper at
+the size from before a display mode change. When upstream takes a newer cgs:
 
 1. Replace `cgs/` with the new version from `~/.cargo/registry/src/*/cgs-<ver>`,
    without its `Cargo.lock`, as a commit of its own.
-2. Put the limits change on again (`git show` the earlier `feat(cgs)` commit).
+2. Put both changes on again (`git log -- cgs`).
 
 ## Where merges conflict most
 
