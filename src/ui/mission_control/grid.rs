@@ -465,6 +465,12 @@ impl DisplayOverview {
         bar.button(bar.button_at(local)?).map(|b| b.grid)
     }
 
+    /// Whether a window dragged to the top or bottom edge pans the overview: not
+    /// on the whole grid, where there is nothing more to see.
+    pub(super) fn edge_pans(&self) -> bool {
+        grid_shape(&self.workspaces).is_none() || self.grid.look.stage != GridStage::Whole
+    }
+
     /// How deep the top edge that pans under a dragged window is at `x`: less
     /// over the grid buttons, which a window can be dropped on.
     pub(super) fn top_pan_edge(&self, x: f64, edge: f64) -> f64 {

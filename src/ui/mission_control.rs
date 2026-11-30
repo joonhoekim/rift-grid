@@ -3319,7 +3319,7 @@ impl OverviewSession {
             let CGPoint { x, y } = d.local(drag.point);
             let edge = 64.;
             let top = d.top_pan_edge(x, edge);
-            let velocity = if !contains(d.bounds, drag.point) {
+            let velocity = if !contains(d.bounds, drag.point) || !d.edge_pans() {
                 0.
             } else if y < top {
                 -((top - y) / top).clamp(0., 1.)
