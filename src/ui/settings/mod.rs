@@ -36,6 +36,7 @@ mod interface_preview;
 mod key_chips;
 mod layouts;
 mod grid_pages;
+mod grid_size;
 mod grid_sidebar;
 mod pages;
 pub mod process;
@@ -52,6 +53,8 @@ pub enum Action {
     Edit(SourceEdit),
     Reload,
     RefreshRuntime,
+    /// Restart rift-grid once the edits before it are saved.
+    Restart,
     CheckUpdates(updates::Completion),
 }
 pub struct Request {
@@ -131,6 +134,8 @@ struct Env {
     shortcut_capture: RefCell<Option<Rc<dyn Fn(bool) -> Result<(), String>>>>,
     window: RefCell<WindowRef>,
     displays: RefCell<Vec<ScreenInfo>>,
+    /// The grid shape rift-grid runs with; none until it has answered.
+    running_grid: Cell<Option<grid_size::Shape>>,
     config_path: PathBuf,
     applications: RefCell<Vec<ApplicationData>>,
     installed_applications: RefCell<Option<Vec<(String, String)>>>,
@@ -436,6 +441,7 @@ impl Settings {
             shortcut_capture: RefCell::new(None),
             window: RefCell::new(WindowRef::default()),
             displays: RefCell::new(displays),
+            running_grid: Cell::new(None),
             config_path,
             applications: RefCell::new(applications),
             installed_applications: RefCell::new(None),
@@ -568,6 +574,17 @@ impl Settings {
         }
         if let Some(layouts) = self.router.layouts.get() {
             layouts.refresh_displays();
+        }
+    }
+
+    /// rift-grid's answer to which grid shape it runs with.
+    pub fn set_running_grid(&self, shape: grid_size::Shape) {
+        if self.model().env.running_grid.replace(Some(shape)) == Some(shape) {
+            return;
+        }
+        if let Some(page) = &self.router.pages.borrow()[Category::Grid.index()] {
+            page.synced_revision.set(None);
+            page.synchronize(self.model());
         }
     }
 

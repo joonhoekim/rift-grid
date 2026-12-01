@@ -231,7 +231,7 @@ const MANUAL: &[(Category, Option<LayoutMode>, &str, &str, &str)] = &[
         "Overview",
         "window previews fade transitions",
     ),
-    (Grid, None, "Grid", "Grid", "workspace grid cells rows columns 3x3 start names"),
+    (Grid, None, "Grid", "Grid", "workspace grid cells rows columns size restart start names"),
     (Cells, None, "Cells", "Cells", "moves slide map motion reduce edge glow cells"),
     (Home, None, "Home", "Home", "launcher apps app grid search spotlight launchpad open"),
     (

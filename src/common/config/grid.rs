@@ -23,12 +23,12 @@ pub struct GridSettings {
     #[serde(default)]
     /// Rows of cells in every grid, odd numbers only: an even number reads as the
     /// next odd one. 0, with columns 0, keeps upstream's line of workspaces.
-    #[setting(label = "Rows", aliases = "grid cells size 3x3 layout matrix height")]
+    #[setting(label = "Rows", aliases = "grid cells size shape layout matrix height")]
     pub rows: usize,
     #[serde(default)]
     /// Cells in a row of every grid, odd numbers only: an even number reads as
     /// the next odd one.
-    #[setting(label = "Columns", aliases = "grid cells size 3x3 layout matrix width")]
+    #[setting(label = "Columns", aliases = "grid cells size shape layout matrix width")]
     pub columns: usize,
     #[serde(default)]
     /// The cell a display starts on when rift-grid starts.
@@ -91,7 +91,7 @@ pub struct GridSettings {
     pub motion: MotionLevel,
     #[serde(default)]
     /// Which grids get a map in the menu bar.
-    #[setting(label = "Grid map", choices, group = "menu_bar", aliases = "grid map 3x3 menu bar")]
+    #[setting(label = "Grid map", choices, group = "menu_bar", aliases = "grid map cells menu bar")]
     pub grid_map: GridMaps,
 }
 
@@ -222,8 +222,35 @@ impl GridSettings {
     /// The grids' rows and columns, each odd and at most `MAX_GRID_SIDE`; none
     /// without a grid.
     pub fn shape(&self) -> Option<(usize, usize)> {
-        let side = |n: usize| (n | 1).min(MAX_GRID_SIDE);
-        (self.rows > 0 && self.columns > 0).then(|| (side(self.rows), side(self.columns)))
+        (self.rows > 0 && self.columns > 0)
+            .then(|| (Self::side(self.rows), Self::side(self.columns)))
+    }
+
+    /// The rows or columns that `n` reads as: odd and at most `MAX_GRID_SIDE`; 0
+    /// stays 0, no grid.
+    pub fn side(n: usize) -> usize { if n == 0 { 0 } else { (n | 1).min(MAX_GRID_SIDE) } }
+
+    /// The choices Settings offers for rows and for columns, 0 (no grid) first.
+    pub fn sides() -> impl Iterator<Item = usize> {
+        std::iter::once(0).chain((1..=MAX_GRID_SIDE).step_by(2))
+    }
+
+    /// Set the rows, keeping a grid's two sides both set or both 0.
+    pub fn set_rows(&mut self, rows: usize) {
+        self.rows = rows;
+        Self::match_side(rows, &mut self.columns);
+    }
+
+    /// `set_rows` for the columns.
+    pub fn set_columns(&mut self, columns: usize) {
+        self.columns = columns;
+        Self::match_side(columns, &mut self.rows);
+    }
+
+    fn match_side(set: usize, other: &mut usize) {
+        if (set == 0) != (*other == 0) {
+            *other = set;
+        }
     }
 
     pub(super) fn validate(&self, issues: &mut Vec<String>) {

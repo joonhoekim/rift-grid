@@ -13,24 +13,6 @@ use super::*;
 use crate::common::config::*;
 use crate::layout_engine::Direction;
 
-/// The Grid page: the grids' size and where a display starts.
-pub(super) fn grid(ui: Ui, model: &Rc<Model>) -> Page {
-    let mut f = FormBuilder::new(ui, model);
-    f.tooltips = true;
-    let grid = f.schema_rows(
-        Section::new(&ui, "Grid").description(
-            "Nine grids of cells, one per number key. Each cell is a workspace. Rows and \
-             columns take effect when rift-grid starts again; cells are named in the \
-             config file ([settings.grid] names, names_2 to names_9), and upstream's \
-             default workspace and workspace names are not used.",
-        ),
-        "",
-        |s| &s.settings.grid,
-        |s| &mut s.settings.grid,
-    );
-    f.finish(SettingsPage::new(&ui, "").section(grid))
-}
-
 /// The Cells page: how moves between cells are shown, and how much they move.
 pub(super) fn cells(ui: Ui, model: &Rc<Model>) -> Page {
     let mut f = FormBuilder::new(ui, model);

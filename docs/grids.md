@@ -49,6 +49,8 @@ more names than cells.
 The shape takes effect when rift-grid starts: a reload with other rows or
 columns applies the rest and keeps the running shape, and windows' remembered
 cells from a grid of another shape are not used.
+Settings' Grid page says so while the
+shape running is not the one set, and has a button that restarts rift-grid.
 
 A grid belongs to one display at a time, as a workspace does in Hyprland: the
 display that shows it, or else the one whose cells of it hold windows. Each

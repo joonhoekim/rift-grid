@@ -59,7 +59,7 @@ pub(super) fn build(ui: Ui, model: &Rc<Model>, id: Category) -> Page {
         Category::MenuBar => super::interface::menu_bar(ui, model),
         Category::Overview => super::interface::overview(ui, model),
         Category::StackTabs => super::interface::stack_tabs(ui, model),
-        Category::Grid => super::grid_pages::grid(ui, model),
+        Category::Grid => super::grid_size::grid(ui, model),
         Category::Cells => super::grid_pages::cells(ui, model),
         Category::Borders => super::grid_pages::borders(ui, model),
         Category::Home => super::grid_pages::home(ui, model),

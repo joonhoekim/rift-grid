@@ -84,6 +84,9 @@ pub enum RiftRequest {
     GetApplications,
     GetMetrics,
     GetBindingMode,
+    /// The rows and columns of the grids in use, null without a grid. They differ
+    /// from the configuration's after a change, until rift-grid starts again.
+    GetGridShape,
     /// Temporarily pass keys through to a foreground shortcut recorder. Ending is
     /// conditional on the owning PID, so another Settings process cannot release it.
     SetShortcutRecording {

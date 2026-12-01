@@ -142,3 +142,19 @@ fn editing_one_swipe_keeps_the_others() {
     assert_eq!(again.three, three, "as written and read back");
     assert_eq!(again.four, SwipeActions::four());
 }
+
+#[test]
+fn a_side_set_keeps_the_grid_whole() {
+    use super::GridSettings;
+    assert_eq!(GridSettings::sides().collect::<Vec<_>>(), [0, 1, 3, 5, 7, 9]);
+    let mut grid = GridSettings::default();
+    let mut sides = |edit: fn(&mut GridSettings)| {
+        edit(&mut grid);
+        (grid.rows, grid.columns)
+    };
+    assert_eq!(sides(|g| g.set_rows(5)), (5, 5), "a grid turned on needs both");
+    assert_eq!(sides(|g| g.set_columns(3)), (5, 3));
+    assert_eq!(sides(|g| g.set_rows(0)), (0, 0), "a grid turned off has neither");
+    assert_eq!(sides(|g| g.set_columns(7)), (7, 7));
+    assert_eq!([0, 1, 4, 8, 9, 12].map(GridSettings::side), [0, 1, 5, 9, 9, 9]);
+}

@@ -33,7 +33,7 @@ use crate::sys::dispatch::DispatchExt;
 use crate::sys::executor::Executor;
 use crate::sys::screen::{ScreenId, ScreenInfo, SpaceId};
 
-type Runtime = (Vec<ScreenInfo>, Vec<ApplicationData>);
+type Runtime = (Vec<ScreenInfo>, Vec<ApplicationData>, super::grid_size::Shape);
 
 /// Daemon requests, answered in order by the IPC worker.
 enum Job {
@@ -55,6 +55,8 @@ enum Message {
     RefreshRuntime,
     Installed(Vec<(String, String)>),
     Updated(updates::Result),
+    /// The restart could not be asked for; a restart ends this process.
+    RestartFailed(String),
     Closed,
     /// The daemon is gone.
     Lost(String),
@@ -290,6 +292,8 @@ async fn open(
         runtime: (false, false),
         scan: None,
         update: None,
+        restart: None,
+        restarting: false,
     };
     session.pump();
     session.refresh_runtime();
@@ -302,6 +306,10 @@ async fn open(
                 if let Message::Lost(error) = message {
                     if session.settings.is_none() {
                         std::process::exit(1);
+                    }
+                    // It was asked to go.
+                    if session.restarting {
+                        std::process::exit(0);
                     }
                     fail(&error);
                     return std::future::pending().await;
@@ -353,6 +361,9 @@ struct Session {
     /// Completions awaiting installed-application discovery; `Some` while a scan runs.
     scan: Option<Vec<Finish>>,
     update: Option<updates::Completion>,
+    /// A restart waiting for the edits before it, or under way.
+    restart: Option<Finish>,
+    restarting: bool,
 }
 
 impl Session {
@@ -361,6 +372,7 @@ impl Session {
             Action::Edit(edit) => enqueue(&mut self.edits, control, Some(edit), finish),
             Action::Reload => enqueue(&mut self.edits, None, None, finish),
             Action::RefreshRuntime => return self.discover_applications(finish),
+            Action::Restart => self.restart = Some(finish),
             Action::CheckUpdates(done) => {
                 self.update = Some(done);
                 let messages = self.messages.clone();
@@ -416,8 +428,10 @@ impl Session {
             }
             Message::RefreshRuntime => self.refresh_runtime(),
             Message::Runtime(runtime) => {
-                if let (Some((displays, applications)), Some(settings)) = (runtime, &self.settings)
+                if let (Some((displays, applications, grid)), Some(settings)) =
+                    (runtime, &self.settings)
                 {
+                    settings.set_running_grid(grid);
                     settings.refresh_applications(applications);
                     settings.refresh_displays(displays);
                 }
@@ -435,6 +449,12 @@ impl Session {
             Message::Updated(result) => {
                 if let Some(done) = self.update.take() {
                     done(result);
+                }
+            }
+            Message::RestartFailed(error) => {
+                self.restarting = false;
+                if let Some(finish) = self.restart.take() {
+                    finish(Err(error));
                 }
             }
             // Runs after windowWillClose returns, rather than dropping AppKit's active delegate.
@@ -459,7 +479,7 @@ impl Session {
             return self.send(Job::Source, None);
         }
         let Some(mut pending) = self.edits.pop_front() else {
-            return;
+            return self.start_restart();
         };
         let edit = pending.edit.take();
         let finish = pending.into_finish();
@@ -470,6 +490,19 @@ impl Session {
             Job::Apply(self.revision, self.source.clone(), edit),
             Some(finish),
         );
+    }
+
+    /// Restart rift-grid, off the main thread, if that was asked for.
+    fn start_restart(&mut self) {
+        if self.restart.is_none() || std::mem::replace(&mut self.restarting, true) {
+            return;
+        }
+        let messages = self.messages.clone();
+        std::thread::spawn(move || {
+            if let Err(error) = super::grid_size::restart_parent() {
+                let _ = messages.send(Message::RestartFailed(error));
+            }
+        });
     }
 
     /// A refresh failed: edits queued behind it would apply to an unknown source, so reject
@@ -494,8 +527,12 @@ impl Session {
     }
 
     fn adopt(&mut self, snapshot: Snapshot) {
+        let shape = self.source.settings.grid.shape();
         self.revision = snapshot.revision;
         self.source = snapshot.source;
+        if self.source.settings.grid.shape() != shape {
+            self.refresh_runtime();
+        }
         if let Some(settings) = &self.settings {
             settings.synchronize(self.source.clone());
         }
@@ -631,7 +668,8 @@ fn apply(
 fn runtime(client: &RiftMachClient) -> Result<Runtime, ClientError> {
     let displays: Vec<DisplayData> = call(client, &RiftRequest::GetDisplays)?;
     let applications = call(client, &RiftRequest::GetApplications)?;
-    Ok((displays.into_iter().map(screen).collect(), applications))
+    let grid = call(client, &RiftRequest::GetGridShape)?;
+    Ok((displays.into_iter().map(screen).collect(), applications, grid))
 }
 
 /// A user-facing message, or `Err` when the daemon itself is unreachable.

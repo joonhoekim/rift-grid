@@ -2245,6 +2245,29 @@ fn interface_controls(
     commit(&mut source, pending);
     assert_eq!(source.settings.grid.focus.border_color, "0xffff0000");
 
+    // Only odd sizes are offered, both sides are turned on and off together, and a
+    // restart is offered exactly while another size runs.
+    settings.router.navigate(Category::Grid);
+    let restart = || named::<NSButton>(&root, "Restart rift-grid…").is_some();
+    let side = |title: &str| named::<NSPopUpButton>(&root, title).unwrap();
+    assert_eq!(side("Rows").numberOfItems(), 6);
+    assert!(!restart(), "rift-grid has not said what it runs with");
+    settings.set_running_grid(None);
+    assert!(!restart(), "no grid is set, and none runs");
+    choose(&side("Rows"), 3);
+    commit(&mut source, pending);
+    assert_eq!((source.settings.grid.rows, source.settings.grid.columns), (5, 5));
+    assert_eq!(side("Columns").indexOfSelectedItem(), 3);
+    assert!(restart());
+    settings.set_running_grid(Some((5, 5)));
+    assert!(!restart());
+    choose(&side("Columns"), 0);
+    commit(&mut source, pending);
+    assert_eq!((source.settings.grid.rows, source.settings.grid.columns), (0, 0));
+    assert!(restart());
+    settings.set_running_grid(None);
+    assert!(!restart());
+
     let windows = NSApplication::sharedApplication(settings.router.ui.mtm()).windows().len();
     settings.router.navigate(Category::StackTabs);
     assert_eq!(
@@ -2705,6 +2728,9 @@ pub fn render(
         snapshot.settings.ui.mission_control.enabled = true;
         snapshot.settings.ui.mission_control.fade_enabled = true;
     }
+    if page == Some(Category::Grid.index()) {
+        (snapshot.settings.grid.rows, snapshot.settings.grid.columns) = (5, 5);
+    }
     if scope == Some(7) {
         snapshot.settings.layout.gaps.outer.top = 5.0;
     }
@@ -2796,6 +2822,8 @@ pub fn render(
         requests,
         || {},
     );
+    // 40: a grid size not in use yet.
+    settings.set_running_grid(Some(if scope == Some(40) { (3, 3) } else { (5, 5) }));
     settings
         .router
         .navigate(page.map_or(Category::Layouts, |page| CATEGORIES[page].0));
