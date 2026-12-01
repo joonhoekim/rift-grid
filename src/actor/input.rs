@@ -861,6 +861,10 @@ impl Input {
                     ),
                     flags,
                 );
+                // Fingers resting on the trackpad scroll by nothing.
+                if delta.x == 0.0 && delta.y == 0.0 {
+                    return false;
+                }
                 let input =
                     if flags.intersects(CGEventFlags::MaskCommand | CGEventFlags::MaskControl) {
                         super::mission_control::Input::Zoom { point, delta }

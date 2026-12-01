@@ -272,6 +272,83 @@ impl GridLook {
     fn gap_world(self, display: CGSize) -> f64 { self.gap_px(display) / self.zoom }
 }
 
+/// What keeps a grid overview's camera from being left partway: a stage's motion
+/// is played to its end, and what is ignored during it has no effect after it.
+#[derive(Default)]
+pub(super) struct MotionGuard {
+    /// Where the button went down, when that was ignored or a stage ended its pan.
+    press: Option<CGPoint>,
+    /// When a scroll was last ignored; the rest of it follows closely.
+    scroll: Option<Instant>,
+}
+
+/// A scroll this soon after an ignored one is the same one, or its momentum.
+const SCROLL_CONTINUES: Duration = Duration::from_millis(100);
+
+impl MotionGuard {
+    /// Whether `input` lets go of an ignored press that became a drag.
+    pub(super) fn drops_release(&mut self, input: &Input) -> bool {
+        match *input {
+            Input::PointerDown(_) => {
+                self.press = None;
+                false
+            }
+            Input::PointerUp(p) | Input::Click(p) => self
+                .press
+                .take()
+                .is_some_and(|start| (p.x - start.x).hypot(p.y - start.y) >= 4.0),
+            _ => false,
+        }
+    }
+
+    /// Whether to ignore `input`, noting what its end must not do.
+    fn ignores(
+        &mut self,
+        moving: Option<GridMotion>,
+        held: bool,
+        input: &Input,
+        now: Instant,
+    ) -> bool {
+        let continues = matches!(input, Input::Scroll { .. } | Input::Zoom { .. })
+            && self
+                .scroll
+                .is_some_and(|at| now.saturating_duration_since(at) < SCROLL_CONTINUES);
+        if !continues && !moving.is_some_and(|motion| motion.ignores(held, input)) {
+            return false;
+        }
+        match *input {
+            Input::PointerDown(p) => self.press = Some(p),
+            Input::Scroll { .. } | Input::Zoom { .. } => self.scroll = Some(now),
+            _ => {}
+        }
+        true
+    }
+}
+
+/// A motion of a grid overview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GridMotion {
+    /// It has not come in yet, or it is closing.
+    InOrOut,
+    /// Its camera moves while it is open.
+    Camera,
+}
+
+impl GridMotion {
+    /// Whether `input` has to wait for the motion; `held` is a drag or a pan that
+    /// began before it.
+    fn ignores(self, held: bool, input: &Input) -> bool {
+        match input {
+            Input::Move(_) | Input::EndPan(_) | Input::Dismiss | Input::Activate => false,
+            Input::Scroll { .. } | Input::Zoom { .. } | Input::Magnify { .. } => true,
+            Input::BeginPan(_) | Input::Pan(_) | Input::PointerDown(_) | Input::PointerDrag(_) => {
+                !held
+            }
+            _ => self == Self::InOrOut,
+        }
+    }
+}
+
 /// Where the first stage's camera goes when the current cell is `active`: on it when
 /// it centers or has no place yet, otherwise it stays unless the current cell would
 /// not show whole, a margin from the edges, and then moves only that far. A cell
@@ -972,6 +1049,33 @@ impl OverviewSession {
         }
     }
 
+    /// The motion under way, when any display shows a grid.
+    pub(super) fn grid_moving(&self) -> Option<GridMotion> {
+        if self.displays.iter().all(|d| d.grid.shape.is_none()) {
+            None
+        } else if matches!(self.phase, Phase::Waiting(_) | Phase::Exiting { .. }) {
+            Some(GridMotion::InOrOut)
+        } else {
+            self.displays.iter().any(|d| d.motion.is_some()).then_some(GridMotion::Camera)
+        }
+    }
+
+    /// Whether `input` waits for the motion under way, or is the rest of a scroll that did.
+    pub(super) fn ignores_input(&mut self, moving: Option<GridMotion>, input: &Input) -> bool {
+        let held = self.drag.is_some() || self.pressed.is_some();
+        self.motion_guard.ignores(moving, held, input, Instant::now())
+    }
+
+    /// Aim the next camera from where the one under way ends, not from partway;
+    /// `animate` still starts from what is on screen.
+    pub(super) fn aim_from_motion_end(&mut self) {
+        for d in &mut self.displays {
+            if let Some(motion) = &d.motion {
+                d.camera = motion.to;
+            }
+        }
+    }
+
     /// Step a grid overview back from the current cell to the whole grid. False when
     /// there is no further stage, and opening Overview again closes it.
     pub(crate) fn step_back(&mut self) -> bool {
@@ -1001,6 +1105,11 @@ impl OverviewSession {
         if !self.displays.iter().any(stepping) {
             return false;
         }
+        // A pan would put back the camera it began with.
+        if let Some((point, _)) = self.pressed.take() {
+            self.motion_guard.press = Some(point);
+            NSCursor::arrowCursor().set();
+        }
         let _tx = LayerTransaction::disabled().flush_on_commit();
         // Before the overview has come in, its entry goes to the new stage.
         let duration = (!matches!(self.phase, Phase::Waiting(_))).then_some(self.duration);
@@ -1021,6 +1130,56 @@ impl OverviewSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_during_a_motion_waits_for_it() {
+        let p = CGPoint::new(10.0, 10.0);
+        let scroll = Input::Scroll { point: p, delta: p };
+        for (input, camera, camera_held, in_or_out) in [
+            (Input::Scroll { point: p, delta: p }, true, true, true),
+            (Input::Zoom { point: p, delta: p }, true, true, true),
+            (Input::Magnify { point: p, factor: 1.1 }, true, true, true),
+            (Input::PointerDown(p), true, false, true),
+            (Input::PointerDrag(p), true, false, true),
+            (Input::BeginPan(p), true, false, true),
+            (Input::Pan(p), true, false, true),
+            (Input::PointerUp(p), false, false, true),
+            (Input::ZoomStep(1), false, false, true),
+            (Input::EndPan(p), false, false, false),
+            (Input::Move(p), false, false, false),
+            (Input::Dismiss, false, false, false),
+            (Input::Activate, false, false, false),
+        ] {
+            assert_eq!(GridMotion::Camera.ignores(false, &input), camera, "{input:?}");
+            assert_eq!(
+                GridMotion::Camera.ignores(true, &input),
+                camera_held,
+                "{input:?}"
+            );
+            assert_eq!(
+                GridMotion::InOrOut.ignores(false, &input),
+                in_or_out,
+                "{input:?}"
+            );
+        }
+
+        // Momentum outlasting the motion is still ignored; a new scroll is not.
+        let mut guard = MotionGuard::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(guard.ignores(Some(GridMotion::Camera), false, &scroll, at(0)));
+        assert!(guard.ignores(None, false, &scroll, at(90)));
+        assert!(guard.ignores(None, false, &scroll, at(180)));
+        assert!(!guard.ignores(None, false, &scroll, at(300)));
+
+        // An ignored press let go where it was is a click, elsewhere it is nothing.
+        let far = CGPoint::new(50.0, 10.0);
+        guard.ignores(Some(GridMotion::Camera), false, &Input::PointerDown(p), start);
+        assert!(guard.drops_release(&Input::PointerUp(far)));
+        guard.ignores(Some(GridMotion::Camera), false, &Input::PointerDown(p), start);
+        assert!(!guard.drops_release(&Input::PointerUp(p)));
+        assert!(!guard.drops_release(&Input::PointerUp(far)));
+    }
 
     fn window(id: u32, frame: CGRect, floating: bool) -> RuntimeWindowData {
         serde_json::from_value(serde_json::json!({

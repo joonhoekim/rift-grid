@@ -1764,6 +1764,7 @@ pub struct OverviewSession {
     drag: Option<Drag>,
     pending_drop: Option<(Drag, Option<cgs::compositor::preview::PreviewSurfaceFrame>)>,
     pressed: Option<(CGPoint, Camera)>,
+    motion_guard: MotionGuard,
     drop: Option<OverviewDrop>,
     phase: Phase,
     exit: Option<ExitScene>,
@@ -1845,6 +1846,7 @@ impl OverviewSession {
             drag: None,
             pending_drop: None,
             pressed: None,
+            motion_guard: MotionGuard::default(),
             drop: None,
             phase: Phase::Waiting(Instant::now()),
             exit: None,
@@ -2287,7 +2289,8 @@ impl OverviewSession {
         } else {
             None
         };
-        if !matches!(self.phase, Phase::Exiting { .. }) {
+        // A grid's home stays its stage's camera.
+        if !matches!(self.phase, Phase::Exiting { .. }) && d.grid.shape.is_none() {
             d.home = d.motion.as_ref().map_or(d.camera, |m| m.to);
         }
         if !self.needs_handoff() {
@@ -2516,6 +2519,7 @@ impl OverviewSession {
     }
 
     fn select_workspace(&mut self, index: usize) {
+        self.aim_from_motion_end();
         let d = &mut self.displays[self.active];
         let ws = &d.workspaces[index];
         let selection = Selection {
@@ -2591,6 +2595,7 @@ impl OverviewSession {
         if self.pending_drop.is_some() {
             return;
         }
+        self.aim_from_motion_end();
         let d = &self.displays[self.active];
         match input {
             Input::ZoomStep(step) => {
@@ -2688,11 +2693,19 @@ impl OverviewSession {
         {
             return None;
         }
+        if self.motion_guard.drops_release(&input) {
+            NSCursor::arrowCursor().set();
+            return None;
+        }
         if let Some(action) = self.grid_input(&input) {
             return action;
         }
         for d in &mut self.displays {
             d.sample(Instant::now());
+        }
+        let moving = self.grid_moving();
+        if self.ignores_input(moving, &input) {
+            return None;
         }
         let transaction = LayerTransaction::disabled();
         let _tx = if matches!(
@@ -2728,7 +2741,7 @@ impl OverviewSession {
         if matches!(input, Input::Activate) {
             return self.activate(false);
         }
-        if !matches!(input, Input::Move(_)) {
+        if !matches!(input, Input::Move(_)) && moving.is_none() {
             self.interrupt();
         }
         match input {
