@@ -110,7 +110,7 @@ then, in that file:
 "Alt + Cmd + J" = { go_to_cell = "left" }
 "Alt + Cmd + L" = { go_to_cell = "right" }
 "Alt + H" = "focus_default_cell"
-"Alt + Tab" = "focus_recent_window"
+"Alt + Tab" = "overview_whole"
 "Alt + O" = "show_mission_control_all"
 "Alt + 1" = { grid = 1 }
 "Alt + 2" = { grid = 2 }

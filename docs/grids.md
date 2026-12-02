@@ -119,8 +119,9 @@ instead, as a window back from the Dock does when its cell changed meanwhile.
 | Alt+H | `focus_default_cell` | The default cell, the center of the grid on screen |
 | Alt+Ctrl+IJKL / arrows | `focus_display` | The display in that direction, as subline's Mod+Ctrl |
 | Alt+Ctrl+Shift+IJKL / arrows | `move_window_to_display` | Carry the window to the display in that direction |
-| Alt+Tab | `focus_recent_window` | The window focused before this one, whichever cell or grid it is in; again goes back |
 | Alt+O | `show_mission_control_all` | Overview; again for the whole grid, again to close |
+| Alt+Tab | `overview_whole` | Overview straight on the whole grid; again to close |
+| — | `focus_recent_window` | The window focused before this one, whichever cell or grid it is in; again goes back (unbound: Cmd+Tab does the same) |
 
 Cells never lead into another grid: moving past the grid's edge stops, and the edge lights up (`edge_glow`).
 
