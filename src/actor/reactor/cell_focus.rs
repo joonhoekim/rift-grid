@@ -8,29 +8,37 @@
 //! do not go to a window in another cell.
 //!
 //! - The guard: before upstream handles the departure of rift's focused
-//!   window from a cell it is alone in, upstream's
+//!   window from a cell it is alone in, or right after rift's `close_window`
+//!   asks to close it, upstream's
 //!   `suppress_auto_workspace_switch_until_input` is set, which keeps
 //!   `auto_switch_to_window_workspace` from switching until real input (a key
 //!   down, a mouse up, a command). macOS gives the keyboard away within a few
 //!   milliseconds, before the window leaves the layout (a closing window is
-//!   only suspended until CGS reports it closed, a quarter second later).
+//!   only suspended until CGS reports it closed, a quarter second later). For
+//!   `close_window`, Cmd+W or the close button it does so before AX reports
+//!   any departure: the command itself starts the guard, and so does native
+//!   focus leaving a window that is fading out, as a closing window does.
 //! - The hold: once the cell is empty, rift's fallback takes the holder in
 //!   place of the desktop (`take_focus`). The desktop is no place for the
 //!   focus: making it key activates Finder, which may key one of its windows.
 
 use std::time::{Duration, Instant};
 
-use super::{Event, Reactor};
+use super::{Command, Event, Reactor, ReactorCommand};
 use crate::actor::app::{WindowId, pid_t};
 use crate::actor::home;
 use crate::layout_engine::LayoutEngine;
 use crate::model::VirtualWorkspaceId;
 use crate::sys::screen::{ScreenInfo, SpaceId};
-use crate::sys::window_server;
+use crate::sys::window_server::{self, WindowServerId};
 
 /// How long after a departure macOS's reassignments of the keyboard are
 /// answered by the holder; they came within about 310 ms when measured.
 const GUARD: Duration = Duration::from_secs(1);
+
+/// Below this alpha a window is fading out; a closing one was at 0.89 to 0.92
+/// as it gave up the keyboard, every other window at 1.
+const FADING: f32 = 0.99;
 
 #[derive(Default)]
 pub(super) struct CellFocus {
@@ -53,10 +61,16 @@ struct Hold {
     workspace: VirtualWorkspaceId,
 }
 
-/// What `cell_focus_after` needs from before the event: a native focus change
-/// to this window.
-pub(super) type Before = Option<WindowId>;
+/// What `cell_focus_after` needs from before the event.
+#[derive(Default)]
+pub(super) struct Before {
+    /// A native focus change to this window.
+    focus: Option<WindowId>,
+    /// `close_window` asks this window to close.
+    close: Option<WindowId>,
+}
 
+#[derive(Clone, Copy)]
 enum Departing {
     Window(WindowId),
     App(pid_t),
@@ -86,7 +100,7 @@ impl CellFocus {
 impl Reactor {
     pub(super) fn cell_focus_before(&mut self, event: &Event) -> Before {
         if !self.layout_manager.layout_engine.workspaces().grid_enabled() {
-            return None;
+            return Before::default();
         }
         // The guard ends before the event, so that an activation without
         // input a while after the departure is followed as upstream does.
@@ -98,10 +112,26 @@ impl Reactor {
                 self.release_unheld(&guard);
             }
         }
-        self.start_guard(event);
+        if let Some(departing) = self.departing(event) {
+            self.start_guard(departing);
+        }
         match *event {
-            Event::WindowServerFocusChanged(window, _) => Some(window),
-            _ => None,
+            Event::WindowServerFocusChanged(window, _) => Before {
+                focus: Some(window),
+                ..Before::default()
+            },
+            // The command clears upstream's flag as input, so the guard starts
+            // after it, as the reactor resolves the target.
+            Event::Command(Command::Reactor(ReactorCommand::CloseWindow { window_server_id })) => {
+                Before {
+                    close: match window_server_id {
+                        Some(id) => self.state.windows.tracked_window_id(WindowServerId::new(id)),
+                        None => self.main_window(),
+                    },
+                    ..Before::default()
+                }
+            }
+            _ => Before::default(),
         }
     }
 
@@ -124,7 +154,10 @@ impl Reactor {
             }
         }
 
-        let Some(window) = before else { return };
+        if let Some(window) = before.close {
+            self.start_guard(Departing::Window(window));
+        }
+        let Some(window) = before.focus else { return };
         if !self.is_off_screen(window) {
             if self.state.windows.contains_window(window) {
                 self.end_hold();
@@ -172,22 +205,32 @@ impl Reactor {
         }
     }
 
-    /// Start the guard if `event` is the departure of rift's focused window
-    /// from a cell it is alone in, the current cell of its display.
-    fn start_guard(&mut self, event: &Event) {
-        let departing = match *event {
+    /// What `event` reports gone: a window or an app.
+    fn departing(&self, event: &Event) -> Option<Departing> {
+        match *event {
+            // Closed with Cmd+W or its close button, a window gives up the
+            // keyboard before AX reports it gone, but it is fading out.
+            Event::WindowServerFocusChanged(target, _) => {
+                let focused = self.layout_manager.layout_engine.focused_window()?;
+                (focused != target && self.is_off_screen(target) && self.is_fading(focused))
+                    .then_some(Departing::Window(focused))
+            }
             Event::WindowInvalidated(window, _) | Event::WindowDestroyed(window) => {
-                Departing::Window(window)
+                Some(Departing::Window(window))
             }
-            Event::WindowClosed(wsid) => match self.state.windows.tracked_window_id(wsid) {
-                Some(window) => Departing::Window(window),
-                None => return,
-            },
+            Event::WindowClosed(wsid) => {
+                self.state.windows.tracked_window_id(wsid).map(Departing::Window)
+            }
             Event::ApplicationTerminated(pid) | Event::ApplicationThreadTerminated(pid) => {
-                Departing::App(pid)
+                Some(Departing::App(pid))
             }
-            _ => return,
-        };
+            _ => None,
+        }
+    }
+
+    /// Start the guard if `departing` is rift's focused window, or its app,
+    /// alone in its cell, the current cell of its display.
+    fn start_guard(&mut self, departing: Departing) {
         let engine = &self.layout_manager.layout_engine;
         let Some(focused) = engine.focused_window().or_else(|| {
             // AX suspension clears the focus before the window goes.
@@ -234,6 +277,17 @@ impl Reactor {
             keyed,
         });
         tracing::debug!(?focused, ?space, set_flag, "cell focus: guard for a departure");
+    }
+
+    /// The window is fading out, as a closing window does: an app's window is
+    /// otherwise opaque to WindowServer, however its content is drawn.
+    fn is_fading(&self, window: WindowId) -> bool {
+        self.state
+            .windows
+            .window(window)
+            .and_then(|window| window.info.sys_id)
+            .and_then(window_server::window_alpha)
+            .is_some_and(|alpha| alpha < FADING)
     }
 
     /// A window rift knows, in a cell its display does not show.
@@ -389,6 +443,144 @@ mod tests {
         reactor.handle_event(Event::ApplicationActivated(2, Quiet::No));
         apps.simulate_until_quiet(&mut reactor);
         assert_eq!(current(&reactor), active);
+    }
+
+    #[test]
+    fn closing_the_last_window_of_another_grid_keeps_its_cell() {
+        let (mut apps, mut reactor, first_grid) = setup(1, false);
+        reactor.handle_test_layout_command(crate::layout_engine::LayoutCommand::Grid(2));
+        apps.simulate_until_quiet(&mut reactor);
+        let second_grid = current(&reactor);
+        assert_ne!(second_grid, first_grid);
+        let window = WindowId::new(3, 1);
+        apps.make_app_and_settle(&mut reactor, 3, make_windows(1));
+        assert_eq!(
+            reactor.test_workspace_for_window(space(), window),
+            Some(second_grid)
+        );
+        reactor.handle_event(Event::ApplicationGloballyActivated(3));
+        reactor.handle_event(Event::ApplicationMainWindowChanged(3, Some(window), Quiet::No));
+        reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space(), window));
+        reactor.handle_event(Event::WindowServerFocusChanged(window, space()));
+        apps.simulate_until_quiet(&mut reactor);
+        assert_eq!(current(&reactor), second_grid);
+        let wsid = reactor.test_window_server_id(window);
+        reactor.handle_event(Event::WindowInvalidated(
+            window,
+            super::super::WindowInvalidationSource::AxDestroyedNotification,
+        ));
+        assert!(reactor.cell_focus.guard.is_some());
+        reactor.handle_event(Event::ApplicationGloballyActivated(1));
+        macos_keys(&mut apps, &mut reactor, first());
+        reactor.handle_event(Event::WindowClosed(wsid));
+        apps.simulate_until_quiet(&mut reactor);
+        assert_eq!(
+            current(&reactor),
+            second_grid,
+            "the emptied cell of grid 2 stays"
+        );
+        assert!(reactor.cell_focus.hold.is_some());
+    }
+
+    #[test]
+    fn closing_a_new_window_of_the_same_app_in_another_grid_keeps_its_cell() {
+        let (mut apps, mut reactor, first_grid) = setup(1, false);
+        reactor.handle_test_layout_command(crate::layout_engine::LayoutCommand::Grid(2));
+        apps.simulate_until_quiet(&mut reactor);
+        let second_grid = current(&reactor);
+        assert_ne!(second_grid, first_grid);
+        let window = WindowId::new(1, 2);
+        reactor.handle_event(Event::WindowCreated(
+            window,
+            super::super::testing::make_window(2),
+            None,
+            None,
+        ));
+        apps.simulate_until_quiet(&mut reactor);
+        reactor.handle_event(Event::ApplicationMainWindowChanged(1, Some(window), Quiet::No));
+        reactor.handle_event(Event::WindowServerFocusChanged(window, space()));
+        apps.simulate_until_quiet(&mut reactor);
+        assert_eq!(
+            reactor.test_workspace_for_window(space(), window),
+            Some(second_grid)
+        );
+        assert_eq!(
+            reactor.layout_manager.layout_engine.focused_window(),
+            Some(window)
+        );
+        assert_eq!(current(&reactor), second_grid);
+        let wsid = reactor.test_window_server_id(window);
+        reactor.handle_event(Event::WindowInvalidated(
+            window,
+            super::super::WindowInvalidationSource::AxDestroyedNotification,
+        ));
+        assert!(reactor.cell_focus.guard.is_some());
+        macos_keys(&mut apps, &mut reactor, first());
+        reactor.handle_event(Event::WindowClosed(wsid));
+        apps.simulate_until_quiet(&mut reactor);
+        assert_eq!(
+            current(&reactor),
+            second_grid,
+            "the emptied cell of grid 2 stays"
+        );
+        assert!(reactor.cell_focus.hold.is_some());
+    }
+
+    /// `close_window`: macOS keys the other cell's window before AX reports
+    /// the closing one gone, as measured.
+    #[test]
+    fn close_window_keeps_the_cell_when_macos_keys_another_first() {
+        let (mut apps, mut reactor, active) = setup(2, false);
+        let wsid = reactor.test_window_server_id(first());
+        reactor.handle_event(Event::Command(Command::Reactor(ReactorCommand::CloseWindow {
+            window_server_id: None,
+        })));
+        assert!(reactor.cell_focus.guard.is_some());
+        assert!(reactor.suppress_auto_workspace_switch_until_input);
+        macos_keys(&mut apps, &mut reactor, WindowId::new(1, 2));
+        assert_eq!(current(&reactor), active, "not followed before the departure");
+        reactor.handle_event(Event::WindowInvalidated(
+            first(),
+            super::super::WindowInvalidationSource::StaleAxElement,
+        ));
+        reactor.handle_event(Event::WindowClosed(wsid));
+        apps.simulate_until_quiet(&mut reactor);
+        assert_eq!(current(&reactor), active, "the emptied cell stays");
+        assert!(reactor.cell_focus.hold.is_some());
+    }
+
+    /// Cmd+W or the close button: macOS keys the other cell's window while
+    /// the closing one fades out, before AX reports it gone, as measured.
+    #[test]
+    fn a_fading_window_giving_up_the_keyboard_keeps_the_cell() {
+        let (mut apps, mut reactor, active) = setup(2, false);
+        let wsid = reactor.test_window_server_id(first());
+        reactor.handle_event(Event::KeyboardInput);
+        window_server::set_window_alpha_override(wsid, Some(0.92));
+        macos_keys(&mut apps, &mut reactor, WindowId::new(1, 2));
+        window_server::set_window_alpha_override(wsid, None);
+        assert_eq!(current(&reactor), active, "not followed while it fades");
+        reactor.handle_event(Event::WindowInvalidated(
+            first(),
+            super::super::WindowInvalidationSource::StaleAxElement,
+        ));
+        reactor.handle_event(Event::WindowClosed(wsid));
+        apps.simulate_until_quiet(&mut reactor);
+        assert_eq!(current(&reactor), active, "the emptied cell stays");
+        assert!(reactor.cell_focus.hold.is_some());
+    }
+
+    #[test]
+    fn close_window_on_a_window_with_company_starts_no_guard() {
+        let (mut apps, mut reactor, _) = setup(1, false);
+        apps.make_app_and_settle(&mut reactor, 3, make_windows(1));
+        reactor.handle_event(Event::ApplicationMainWindowChanged(1, Some(first()), Quiet::No));
+        reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space(), first()));
+        reactor.handle_event(Event::Command(Command::Reactor(ReactorCommand::CloseWindow {
+            window_server_id: None,
+        })));
+        assert!(reactor.cell_focus.guard.is_none());
+        assert!(!reactor.suppress_auto_workspace_switch_until_input);
     }
 
     #[test]

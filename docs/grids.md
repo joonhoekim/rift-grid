@@ -94,6 +94,13 @@ Going to an empty cell works the same way (before, it gave the focus to the
 desktop, which can bring a Finder window of another cell forward). The code is
 `actor/reactor/cell_focus.rs` and `ui/home/holder.rs`.
 
+Closed with `close_window`, Cmd+W or its close button, a window gives the
+keyboard away before macOS's accessibility API reports it gone. rift-grid holds
+the cell from the `close_window` command on, and otherwise from the moment the
+keyboard leaves a window that is fading out (WindowServer's alpha below 1),
+which only a closing window does. A window an app makes translucent as a whole
+would be taken for a closing one.
+
 When rift-grid restarts, windows go back to their cells, in the arrangement
 each cell had, and with `start = "last"` each display shows the cell it showed.
 rift-grid keeps all three in `~/.rift-grid/cells.json`, written whenever they change, so a crash

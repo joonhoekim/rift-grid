@@ -45,6 +45,7 @@ thread_local! {
     static TEST_WINDOW_ORDER_QUERY_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static TEST_WINDOW_SPACES_OVERRIDE: RefCell<HashMap<u32, Vec<u64>>> = RefCell::new(HashMap::default());
     static TEST_WINDOW_ORDERED_IN_OVERRIDE: RefCell<HashMap<u32, bool>> = RefCell::new(HashMap::default());
+    static TEST_WINDOW_ALPHA_OVERRIDE: RefCell<HashMap<u32, f32>> = RefCell::new(HashMap::default());
     static TEST_CURSOR_LOCATION_OVERRIDE: std::cell::Cell<Option<CGPoint>> = const { std::cell::Cell::new(None) };
 }
 
@@ -509,6 +510,37 @@ pub fn window_ordered_in(id: WindowServerId) -> Option<bool> {
 }
 
 pub fn window_is_ordered_in(id: WindowServerId) -> bool { window_ordered_in(id).unwrap_or(false) }
+
+/// A window's alpha as WindowServer composites it: 1 for an app's window,
+/// less while it fades out as it closes.
+#[cfg(not(test))]
+pub fn window_alpha(id: WindowServerId) -> Option<f32> {
+    let query = WindowIterator::new(&[id])?;
+    if query.count() > 0 {
+        query.advance().map(|q| q.alpha())
+    } else {
+        None
+    }
+}
+
+/// In tests, only what a test set, else opaque.
+#[cfg(test)]
+pub fn window_alpha(id: WindowServerId) -> Option<f32> {
+    TEST_WINDOW_ALPHA_OVERRIDE
+        .with(|alpha| alpha.borrow().get(&id.as_u32()).copied())
+        .or(Some(1.0))
+}
+
+#[cfg(test)]
+pub fn set_window_alpha_override(id: WindowServerId, alpha: Option<f32>) {
+    TEST_WINDOW_ALPHA_OVERRIDE.with(|overrides| {
+        let mut overrides = overrides.borrow_mut();
+        match alpha {
+            Some(alpha) => overrides.insert(id.as_u32(), alpha),
+            None => overrides.remove(&id.as_u32()),
+        };
+    });
+}
 
 /// WindowServer's front-to-back order, including parked windows.
 /// Used only when rebuilding a spatial inventory, never during camera motion.
