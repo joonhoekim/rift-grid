@@ -158,3 +158,19 @@ fn a_side_set_keeps_the_grid_whole() {
     assert_eq!(sides(|g| g.set_columns(7)), (7, 7));
     assert_eq!([0, 1, 4, 8, 9, 12].map(GridSettings::side), [0, 1, 5, 9, 9, 9]);
 }
+
+#[test]
+fn grids_are_each_displays_own_whatever_the_workspace_mode() {
+    use crate::common::config::WorkspaceMode;
+    // A config with a `[virtual_workspaces]` table and no `mode` reads as global.
+    let line = Config::parse("[settings]\n[virtual_workspaces]\n[keys]\n").unwrap();
+    assert_eq!(line.virtual_workspaces.mode, WorkspaceMode::Global);
+    assert!(line.virtual_workspaces.shared_across_displays());
+    // The Overview draws every display's grid, not the focused display's alone.
+    let grid = Config::parse(
+        "[settings.grid]\nrows = 3\ncolumns = 3\n[virtual_workspaces]\n[keys]\n",
+    )
+    .unwrap();
+    assert_eq!(grid.virtual_workspaces.mode, WorkspaceMode::Global);
+    assert!(!grid.virtual_workspaces.shared_across_displays());
+}

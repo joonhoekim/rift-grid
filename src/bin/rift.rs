@@ -360,7 +360,7 @@ Enable it in System Settings > Desktop & Dock (Mission Control) and restart Rift
     let mission_control = mc_channel.map(|(tx, rx)| {
         MissionControlActor::new(
             config.settings.ui.mission_control.clone(),
-            config.virtual_workspaces.mode == rift_wm::common::config::WorkspaceMode::Global,
+            config.virtual_workspaces.shared_across_displays(),
             rx,
             tx,
             reactor.clone(),

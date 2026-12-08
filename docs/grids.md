@@ -181,7 +181,9 @@ shows it. Stepping through workspaces one by one is left out of that menu.
 
 ## Overview
 
-The overview shows the grid on screen and follows it as it changes: focus
+Every display has its own overview, of the grid it shows, whatever
+`[virtual_workspaces] mode` is: grids are each display's own. Each follows its
+grid as it changes: focus
 moves, windows that open or close, and grids that are switched to or filled.
 Its window previews are live. They are captured at most 1024×768 but for the
 selected window; `[settings.grid.overview] full_resolution = true` captures

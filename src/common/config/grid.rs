@@ -313,6 +313,12 @@ impl VirtualWorkspaceSettings {
         self.grid_layout.as_ref().map(|grid| (grid.rows, grid.columns))
     }
 
+    /// Whether the displays share one list of workspaces. Grids never do: each
+    /// display has its own cells, whatever `mode` says.
+    pub fn shared_across_displays(&self) -> bool {
+        self.mode == super::WorkspaceMode::Global && self.grid_layout.is_none()
+    }
+
     pub(super) fn validate_grid(&self, issues: &mut Vec<String>) {
         for (index, rule) in self.app_rules.iter().enumerate() {
             if rule.grid.is_some_and(|grid| !(1..=GRID_COUNT).contains(&grid)) {
