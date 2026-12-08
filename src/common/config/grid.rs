@@ -336,6 +336,10 @@ pub enum GridMaps {
     #[default]
     #[setting(label = "Every grid in use")]
     All,
+    /// As `All`, each display's grids in a frame of their own after the
+    /// display's number, when there is more than one display.
+    #[setting(label = "Every grid in use, by display")]
+    Displays,
     /// The grid on screen alone, after its number when other grids are in use.
     #[setting(label = "The grid on screen")]
     Current,

@@ -39,6 +39,18 @@ const GRID_MAP_DIMMED: f64 = 0.45;
 const GRID_MAP_SPACING: f64 = 5.0;
 /// Between a grid's number and its map.
 const GRID_LABEL_SPACING: f64 = 3.0;
+/// Inside a display's frame, beside and above its maps.
+const FRAME_PAD: CGSize = CGSize { width: 5.0, height: 2.5 };
+/// Between two displays' frames.
+const FRAME_GAP: f64 = 4.0;
+const FRAME_RADIUS: f64 = 5.0;
+/// The tallest a frame is, within the menu bar's 24 points.
+const FRAMED_MAX_HEIGHT: f64 = 22.0;
+const FRAME_ALPHA: f64 = 0.4;
+/// A display's number, before its grids.
+const DISPLAY_TAG_STRENGTH: f64 = 0.6;
+/// Between a display's number and its first grid.
+const DISPLAY_TAG_SPACING: f64 = 5.0;
 
 /// `[settings.grid] grid_map`, noted by the menu bar actor, which is given
 /// the whole config; the drawing code is given the menu bar's section only.
@@ -78,7 +90,7 @@ pub(super) fn shown(
     _settings: &MenuBarSettings,
 ) -> bool {
     workspace.grid == active_grid(display)
-        || (maps() == GridMaps::All && in_use(display, workspace.grid))
+        || (maps() != GridMaps::Current && in_use(display, workspace.grid))
 }
 
 /// The number before a cell's map: every map's, or a lone
@@ -95,7 +107,7 @@ pub(super) fn label(
         .iter()
         .any(|w| w.grid != active && w.window_count > 0);
     let numbered = match maps() {
-        GridMaps::All => workspace.grid,
+        GridMaps::All | GridMaps::Displays => workspace.grid,
         GridMaps::Current => active.filter(|_| others),
     };
     numbered.map_or(Cow::Borrowed(""), |grid| Cow::Owned((grid + 1).to_string()))
@@ -103,7 +115,8 @@ pub(super) fn label(
 
 /// A map per grid, a cell per workspace at its row and column, shaded by whether
 /// it is empty, holds windows, or is the one on screen; grids not on screen are
-/// dimmed. Displays are set apart as elsewhere in the menu bar.
+/// dimmed. Displays are set apart as elsewhere in the menu bar, or with
+/// `GridMaps::Displays` each in a frame after its number, counted from the left.
 pub(super) fn build_grid_layout(
     inputs: &[WorkspaceRenderInput<'_>],
     separator: impl FnOnce() -> Option<CachedTextLine>,
@@ -130,7 +143,14 @@ pub(super) fn build_grid_layout(
     // shape.
     let tallest = groups.iter().map(|group| shape(group).0).max().unwrap_or(0) as f64;
     let natural = tallest * GRID_MAP_CELL_HEIGHT + (tallest - 1.0).max(0.0) * GRID_MAP_GAP;
-    let fit = (GRID_MAP_MAX_HEIGHT / natural).clamp(GRID_MAP_SMALLEST, 1.0);
+    let displays =
+        groups.windows(2).filter(|w| (w[0][0].display_uuid, w[0][0].space) != (w[1][0].display_uuid, w[1][0].space)).count();
+    let framed = displays > 0 && maps() == GridMaps::Displays;
+    let pad = if framed { FRAME_PAD } else { CGSize::ZERO };
+    // A frame takes its padding from the tallest maps, so it stays in the bar.
+    let fit = (GRID_MAP_MAX_HEIGHT / natural)
+        .clamp(GRID_MAP_SMALLEST, 1.0)
+        .min((FRAMED_MAX_HEIGHT - 2.0 * pad.height) / natural);
     let (cell_width, cell_height, gap) =
         (GRID_MAP_CELL_WIDTH * fit, GRID_MAP_CELL_HEIGHT * fit, GRID_MAP_GAP * fit);
     let extent = |count: usize, cell: f64| cell.mul_add(count as f64, count.saturating_sub(1) as f64 * gap);
@@ -138,21 +158,39 @@ pub(super) fn build_grid_layout(
         .iter()
         .map(|group| extent(shape(group).0, cell_height))
         .fold(0.0, f64::max);
-    let displays =
-        groups.windows(2).filter(|w| (w[0][0].display_uuid, w[0][0].space) != (w[1][0].display_uuid, w[1][0].space)).count();
-    let separator_line = (displays > 0).then(separator).flatten();
+    let separator_line = (displays > 0 && !framed).then(separator).flatten();
     let mut separators = Vec::new();
     let mut grid_cells = Vec::with_capacity(inputs.len());
     let mut grid_labels = Vec::new();
+    let mut grid_frames = Vec::new();
+    let mut frame_start = 0.0;
+    let frame = |start: f64, end: f64| {
+        CGRect::new(CGPoint::new(start, 0.0), CGSize::new(end - start, height + 2.0 * pad.height))
+    };
     let mut width = 0.0;
     for (i, group) in groups.iter().enumerate() {
+        let mut first_of_display = i == 0;
         if i > 0 {
             let previous = groups[i - 1][0];
             if (previous.display_uuid, previous.space) == (group[0].display_uuid, group[0].space) {
                 width += GRID_MAP_SPACING;
+            } else if framed {
+                first_of_display = true;
+                width += pad.width;
+                grid_frames.push(frame(frame_start, width));
+                width += FRAME_GAP;
             } else {
                 separators.push(width + SEPARATOR_SPACING);
                 width += 2.0 * SEPARATOR_SPACING + separator_line.as_ref().map_or(0.0, |l| l.width);
+            }
+        }
+        if framed && first_of_display {
+            frame_start = width;
+            width += pad.width;
+            if let Some(line) = text(&format!("D{}", grid_frames.len() + 1)) {
+                let line_width = line.width;
+                grid_labels.push((width, line, DISPLAY_TAG_STRENGTH));
+                width += line_width + DISPLAY_TAG_SPACING;
             }
         }
         let strength =
@@ -170,7 +208,7 @@ pub(super) fn build_grid_layout(
                 CGRect::new(
                     CGPoint::new(
                         width + column as f64 * (cell_width + gap),
-                        top - cell_height - row as f64 * (cell_height + gap),
+                        pad.height + top - cell_height - row as f64 * (cell_height + gap),
                     ),
                     CGSize::new(cell_width, cell_height),
                 ),
@@ -179,18 +217,39 @@ pub(super) fn build_grid_layout(
         }
         width += extent(columns, cell_width);
     }
+    if framed {
+        width += pad.width;
+        grid_frames.push(frame(frame_start, width));
+    }
     MenuIconLayout {
-        size: CGSize::new(width, height),
+        size: CGSize::new(width, height + 2.0 * pad.height),
         grid_cells,
         grid_labels,
+        grid_frames,
         separators,
         separator_line,
         ..MenuIconLayout::default()
     }
 }
 
-/// The maps' cells, and the numbers before lone maps.
+/// The maps' cells, the numbers before them, and the displays' frames.
 pub(super) fn draw(cg: &CGContext, layout: &MenuIconLayout, y_offset: f64, foreground: &NSColor) {
+    for frame in &layout.grid_frames {
+        // Half a line in, so the line is whole inside the item.
+        let line = super::BORDER_WIDTH;
+        add_rounded_rect(
+            cg,
+            frame.origin.x + line / 2.0,
+            frame.origin.y + y_offset + line / 2.0,
+            frame.size.width - line,
+            frame.size.height - line,
+            FRAME_RADIUS,
+        );
+        CGContext::save_g_state(Some(cg));
+        CGContext::set_alpha(Some(cg), FRAME_ALPHA);
+        CGContext::stroke_path(Some(cg));
+        CGContext::restore_g_state(Some(cg));
+    }
     for &(cell, alpha) in &layout.grid_cells {
         add_rounded_rect(
             cg,
@@ -420,6 +479,66 @@ mod tests {
         set_maps(GridMaps::All);
         assert_eq!(inputs.len(), 9);
         assert!(inputs.iter().all(|input| input.grid == Some(0) && input.label == "1"));
+
+        // By display: one display has nothing to set apart.
+        set_maps(GridMaps::Displays);
+        let alone = build_grid_layout(&render_inputs(&displays, &settings), || None, |_| None);
+        assert!(alone.grid_frames.is_empty());
+        assert_eq!(alone.size, layout.size);
+        // Two displays: a frame each, side by side, their maps inside.
+        let mut two = displays.clone();
+        two.push(DisplayWorkspaces {
+            display_uuid: "b".into(),
+            space: SpaceId::new(2),
+            is_active_context: false,
+            workspaces: two[0].workspaces[18..].to_vec(),
+        });
+        two[1].workspaces[4].is_active = true;
+        let inputs = render_inputs(&two, &settings);
+        assert_eq!(inputs.len(), 27, "grids 1 and 2 on the first, grid 3 on the second");
+        let framed = build_grid_layout(&inputs, || None, |_| None);
+        set_maps(GridMaps::All);
+        let frames = &framed.grid_frames;
+        assert_eq!(frames.len(), 2);
+        assert!(framed.separators.is_empty());
+        assert_eq!(frames[0].origin.x, 0.0);
+        assert_eq!(frames[1].origin.x, frames[0].max().x + FRAME_GAP);
+        assert_eq!(frames[1].max().x, framed.size.width);
+        assert_eq!(framed.size.height, layout.size.height + 2.0 * FRAME_PAD.height);
+        assert!(frames.iter().all(|f| f.size.height == framed.size.height));
+        let inside = |cell: &CGRect, frame: &CGRect| {
+            cell.origin.x >= frame.origin.x + FRAME_PAD.width
+                && cell.max().x <= frame.max().x - FRAME_PAD.width
+                && cell.origin.y >= FRAME_PAD.height
+                && cell.max().y <= frame.max().y - FRAME_PAD.height
+        };
+        assert!(framed.grid_cells[..18].iter().all(|(cell, _)| inside(cell, &frames[0])));
+        assert!(framed.grid_cells[18..].iter().all(|(cell, _)| inside(cell, &frames[1])));
+        // Nine rows, which fill the bar on their own, shrink to leave the frame room.
+        let tall: Vec<_> = (0..2)
+            .map(|display| DisplayWorkspaces {
+                display_uuid: display.to_string(),
+                space: SpaceId::new(display + 1),
+                is_active_context: display == 0,
+                workspaces: (0..81)
+                    .map(|index| {
+                        let mut w = workspace(&index.to_string(), index, "", index == 40, "bsp");
+                        w.grid = Some(0);
+                        w.grid_cell = Some((index / 9, index % 9));
+                        w
+                    })
+                    .collect(),
+            })
+            .collect();
+        set_maps(GridMaps::Displays);
+        let tall = build_grid_layout(&render_inputs(&tall, &settings), || None, |_| None);
+        set_maps(GridMaps::All);
+        assert_eq!(tall.grid_frames.len(), 2);
+        assert!(tall.size.height <= FRAMED_MAX_HEIGHT + 1e-9, "{}", tall.size.height);
+        // The same maps without frames are set apart by the separator alone.
+        let plain = build_grid_layout(&inputs, || None, |_| None);
+        assert!(plain.grid_frames.is_empty());
+        assert_eq!(plain.separators.len(), 1);
 
         // A cell gaining its first window redraws the maps.
         let key = MenuIconRenderKey::from_inputs(&render_inputs(&displays, &settings));

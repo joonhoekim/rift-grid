@@ -196,6 +196,9 @@ impl MenuIcon {
     }
 
     pub fn update_config(&mut self, settings: &MenuBarSettings, hotkeys: &[(Hotkey, WmCommand)]) {
+        // What the item draws can change with nothing it shows changing: the
+        // grid maps' frames.
+        self.render_key = None;
         let shortcuts = MenuShortcuts::from_hotkeys(hotkeys);
         set_menu_item_hotkey(&self.next_workspace_item, shortcuts.next_workspace.as_ref());
         set_menu_item_hotkey(&self.prev_workspace_item, shortcuts.prev_workspace.as_ref());
@@ -385,6 +388,8 @@ struct MenuIconLayout {
     workspaces: Vec<WorkspaceRenderData>,
     grid_cells: Vec<(CGRect, f64)>,
     grid_labels: Vec<(f64, CachedTextLine, f64)>,
+    /// A frame round each display's grid maps.
+    grid_frames: Vec<CGRect>,
     separators: Vec<f64>,
     separator_line: Option<CachedTextLine>,
     binding_mode: Option<(f64, CachedTextLine)>,
@@ -1981,6 +1986,7 @@ fn build_layout(
         workspaces,
         grid_cells: Vec::new(),
         grid_labels: Vec::new(),
+        grid_frames: Vec::new(),
         separators,
         separator_line,
         binding_mode: None,

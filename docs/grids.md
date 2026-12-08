@@ -172,6 +172,12 @@ the display the window opens on, even when grid N is on another display.
 
 - `"all"` (default): a map per grid, side by side, each after its number,
   for the grids that have windows plus the grid on screen. The grid on screen, number and map, is drawn at full strength.
+- `"displays"`: as `"all"`, and with more than one display each display's
+  maps sit in a frame of their own, after the display's number ("D1", "D2",
+  counted from the left as the displays are arranged), in place of the line
+  between displays: `[D1 1 2] [D2 3 4]`. With one display to draw (the only
+  one, or `current_display_only`) it draws as `"all"`. Taller grids' maps are
+  drawn smaller, so the frame stays within the bar.
 - `"current"`: one map, the grid on screen, after its number when more than one
   grid has windows.
 
