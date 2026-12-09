@@ -6,14 +6,13 @@ use rift_protocol::StackInfo;
 use tracing::trace;
 
 use super::changes::SpaceChange;
-use super::replay::Record;
-use super::{AppState, Changes, Event, Presentation, WorkspaceSwitchOrigin};
+use super::parking_occluders::ParkingOccluders;
+use super::{Changes, Event, Presentation, WorkspaceSwitchOrigin};
 use crate::actor;
-use crate::actor::app::{AppThreadHandle, WindowId, WindowInventoryToken, pid_t};
+use crate::actor::app::{WindowId, WindowInventoryToken, pid_t};
 use crate::actor::reactor::Reactor;
 use crate::actor::reactor::animation::AnimationManager;
-use crate::actor::spaces::ForwardedSpaceState;
-use crate::actor::{input, menu_bar, raise_manager, stack_line, window_notify, wm_controller};
+use crate::actor::{input, stack_line, wm_controller};
 use crate::common::collections::{HashMap, HashSet};
 use crate::common::config::{DragDropSettings, LayoutMode};
 use crate::layout_engine::LayoutEngine;
@@ -21,26 +20,6 @@ use crate::layout_engine::engine::GroupContainerInfo;
 use crate::model::broadcast::{BroadcastEvent, BroadcastSender, protocol_workspace_id};
 use crate::sys::geometry::Round;
 use crate::sys::screen::SpaceId;
-
-/// Manages application state and rules
-pub struct AppManager {
-    pub apps: HashMap<pid_t, AppState>,
-}
-
-impl AppManager {
-    pub fn new() -> Self { AppManager { apps: HashMap::default() } }
-
-    pub fn reject_duplicate(&self, pid: pid_t, handle: &AppThreadHandle) -> bool {
-        let Some(existing) = self.apps.get(&pid) else {
-            return false;
-        };
-        tracing::error!(pid, "Duplicate app actor registration; retaining original actor");
-        if !existing.handle.same_actor(handle) {
-            _ = handle.send(crate::actor::app::Request::Terminate);
-        }
-        true
-    }
-}
 
 /// Manages drag operations and window swapping
 pub struct DragManager {
@@ -133,31 +112,11 @@ impl DragManager {
     pub fn release_preview(&mut self) { drop(self.preview.take()); }
 }
 
-/// Manages window notifications
-pub struct NotificationManager {
-    pub last_sls_notification_ids: Vec<u32>,
-    pub last_layout_modes_by_space: HashMap<SpaceId, crate::common::config::LayoutMode>,
-    pub _window_notify_tx: Option<window_notify::Sender>,
-}
-
-/// Manages menu state and interactions
-pub struct MenuManager {
-    pub menu_state: super::MenuState,
-    pub menu_tx: Option<menu_bar::Sender>,
-    pub last_projection_signature: Option<u64>,
-}
-
-/// Manages Mission Control state
-pub struct MissionControlManager {
-    pub mission_control_state: super::MissionControlState,
-}
-
 /// Owns ordering and coalescing for asynchronous AX window inventories.
 pub struct WindowInventoryManager {
     pub next_request_id: u64,
     pub in_flight: HashMap<pid_t, WindowInventoryToken>,
     pub pending: HashSet<pid_t>,
-    pub refocus_after_refresh: HashMap<pid_t, WindowId>,
 }
 
 /// Manages workspace switching state
@@ -181,30 +140,18 @@ impl WorkspaceSwitchManager {
     }
 }
 
-/// Manages refocus and cleanup state
-pub struct RefocusManager {
-    pub stale_cleanup_state: super::StaleCleanupState,
-    pub refocus_state: super::RefocusState,
-}
-
-/// Manages communication channels to other actors
-pub struct CommunicationManager {
+pub(super) struct Channels {
     pub input_tx: Option<input::Sender>,
     pub stack_line_tx: Option<stack_line::Sender>,
-    pub raise_manager_tx: raise_manager::Sender,
     pub event_broadcaster: BroadcastSender,
     pub wm_sender: Option<wm_controller::Sender>,
     pub events_tx: Option<actor::Sender<Event>>,
 }
 
-/// Manages recording state
-pub struct RecordingManager {
-    pub record: Record,
-}
-
 /// Manages layout engine state
 pub struct LayoutManager {
     pub layout_engine: LayoutEngine,
+    pub(super) parking_occluders: ParkingOccluders,
 }
 
 pub(super) use crate::model::hidden_window_placement::ScrollingDisplayBounds;
@@ -219,9 +166,9 @@ struct CalculatedLayout {
     placed: usize,
 }
 
-impl LayoutManager {
+impl Reactor {
     fn publish_stack_tabs(
-        reactor: &Reactor,
+        &self,
         tx: &stack_line::Sender,
         space: SpaceId,
         group_infos: &[GroupContainerInfo],
@@ -240,13 +187,12 @@ impl LayoutManager {
                     .window_ids
                     .iter()
                     .map(|&window_id| {
-                        let info = reactor.state.windows.window(window_id).map(|w| &w.info);
+                        let info = self.windows.window(window_id).map(|w| &w.info);
                         stack_line::TabInfo {
                             window_id,
                             title: info.map(|i| i.title.clone()).unwrap_or_default(),
                             bundle_id: info.and_then(|i| i.bundle_id.clone()),
-                            window_server_id: reactor
-                                .state
+                            window_server_id: self
                                 .windows
                                 .record(window_id)
                                 .and_then(|record| record.window_server_id()),
@@ -257,7 +203,7 @@ impl LayoutManager {
             .collect();
         trace!(?space, count = groups.len(), "Publishing stack tabs");
         if let Err(e) = tx.try_send(stack_line::Event::GroupsUpdated {
-            active_space_ids: reactor.iter_active_spaces().collect(),
+            active_space_ids: self.iter_active_spaces().collect(),
             space_id: space,
             groups,
             active_workspace_for_space_has_fullscreen,
@@ -267,68 +213,70 @@ impl LayoutManager {
         }
     }
 
-    pub(super) fn refresh_stack_tabs(reactor: &mut Reactor, space: SpaceId) {
-        if !reactor.config.settings.ui.stack_line.enabled || !reactor.is_space_active(space) {
+    pub(super) fn refresh_stack_tabs(&mut self, space: SpaceId) {
+        if !self.config.settings.ui.stack_line.enabled || !self.is_space_active(space) {
             return;
         }
-        let Some(tx) = &reactor.communication_manager.stack_line_tx else {
+        let Some(tx) = &self.channels.stack_line_tx else {
             return;
         };
-        let Some(screen) = reactor.space_state.screen_by_space(space) else {
+        let Some(screen) = self.space_state.screen_by_space(space) else {
             return;
         };
-        let gaps = reactor
+        let gaps = self
             .config
             .settings
             .layout
             .gaps
             .effective_for_display(screen.display_uuid_opt());
-        let groups = reactor.layout_manager.layout_engine.collect_group_containers(
+        let groups = self.layout_manager.layout_engine.collect_group_containers(
             space,
             screen.frame,
             &gaps,
-            reactor.config.settings.ui.stack_line.reserve(),
+            self.config.settings.ui.stack_line.reserve(),
         );
-        let fullscreen = reactor
+        let fullscreen = self
             .layout_manager
             .layout_engine
             .active_workspace_for_space_has_fullscreen(space);
-        Self::publish_stack_tabs(reactor, tx, space, &groups, fullscreen, true);
+        self.publish_stack_tabs(tx, space, &groups, fullscreen, true);
     }
 
-    pub(super) fn commit(reactor: &mut Reactor, changes: &mut Changes) -> bool {
-        if reactor.refreshes_blocked() || reactor.is_mission_control_active() {
+    pub(super) fn commit_layouts(&mut self, changes: &mut Changes) -> bool {
+        if self.refreshes_blocked() || self.is_mission_control_active() {
             return false;
         }
-        let publish_stacks = !reactor.communication_manager.event_broadcaster.is_closed();
-        let tabs_enabled = reactor.config.settings.ui.stack_line.enabled;
-        let collect_groups = publish_stacks
-            || (tabs_enabled && reactor.communication_manager.stack_line_tx.is_some());
-        let screens = &reactor.space_state.screens;
+        let publish_stacks = !self.channels.event_broadcaster.is_closed();
+        let tabs_enabled = self.config.settings.ui.stack_line.enabled;
+        let collect_groups =
+            publish_stacks || (tabs_enabled && self.channels.stack_line_tx.is_some());
+        let screens = &self.space_state.screens;
+        let physical_bounds =
+            |screen| self.layout_manager.parking_occluders.physical_bounds(screen);
         let inline_frames;
         let extra_frames;
         let all_screen_frames = match screens.as_slice() {
             [] => &[],
             [screen] => {
-                inline_frames = [screen.frame, CGRect::ZERO];
+                inline_frames = [physical_bounds(screen), CGRect::ZERO];
                 &inline_frames[..1]
             }
             [left, right] => {
-                inline_frames = [left.frame, right.frame];
+                inline_frames = [physical_bounds(left), physical_bounds(right)];
                 &inline_frames[..]
             }
             _ => {
-                extra_frames = screens.iter().map(|screen| screen.frame).collect::<Vec<_>>();
+                extra_frames = screens.iter().map(physical_bounds).collect::<Vec<_>>();
                 &extra_frames[..]
             }
         };
-        let has_windows = reactor.state.windows.tracked_window_count() != 0;
+        let has_windows = self.windows.tracked_window_count() != 0;
         let mut any_frame_changed = false;
-        let skip_wid = reactor.drag_manager.actor.source().map(|source| source.window);
+        let skip_wid = self.drag_manager.actor.source().map(|source| source.window);
         let mut inline = [None, None];
         let mut rest = Vec::new();
 
-        for screen in screens {
+        for (screen, &physical) in screens.iter().zip(all_screen_frames) {
             let (Some(space), frame) = (screen.space, screen.frame) else {
                 continue;
             };
@@ -336,17 +284,19 @@ impl LayoutManager {
             let Some(mut presentation) = change.presentation else {
                 continue;
             };
-            if !reactor.is_space_active(space) {
+            if !self.is_space_active(space) {
                 continue;
             }
-            if reactor.workspace_switch_manager.active_workspace_switch == Some(space)
+            if self.workspace_switch_manager.active_workspace_switch == Some(space)
                 && matches!(presentation, Presentation::Animated | Presentation::Resize)
             {
                 presentation = Presentation::Instant;
             }
-            if reactor.overview_focus.is_some_and(|(covered, _, started)| {
-                covered == space && started.elapsed() < std::time::Duration::from_secs(1)
-            }) {
+            if self.focus.covers(space)
+                || changes
+                    .overview_activation
+                    .is_some_and(|(destination, ..)| destination == space)
+            {
                 presentation = presentation.max(Presentation::Instant);
             }
             let mut update = CalculatedLayout {
@@ -358,45 +308,66 @@ impl LayoutManager {
                 change,
                 placed: 0,
             };
+            let mut parked = Vec::new();
             if has_windows {
+                let finish_scrolling = presentation != Presentation::Animated
+                    || !AnimationManager::should_animate(self, space);
+                let layout = &mut self.layout_manager;
+                let windows = &self.windows;
                 let display_uuid = screen.display_uuid_opt();
-                let gaps = reactor.config.settings.layout.gaps.effective_for_display(display_uuid);
+                let gaps = self.config.settings.layout.gaps.effective_for_display(display_uuid);
                 // Accepted topology owns display information. Geometry uses it without
                 // refreshing the engine's display mapping on every frame commit.
                 #[cfg(test)]
-                reactor.layout_calculations.push(space);
+                self.layout_calculations.push(space);
                 trace!(?space, ?presentation, "Calculating reactor layout");
-                let mut layout = reactor.layout_manager.layout_engine.calculate_layout_with_groups(
-                    &reactor.state.windows,
+                let parking = crate::model::HiddenWindowPlacement::parking_bounds(physical, frame);
+                let mut frames = layout.layout_engine.calculate_layout_with_groups(
+                    &self.windows,
                     space,
                     frame,
                     &gaps,
-                    reactor.config.settings.ui.stack_line.reserve(),
-                    |wid| reactor.state.windows.window(wid).map(|w| w.frame_monotonic),
+                    self.config.settings.ui.stack_line.reserve(),
+                    |wid| self.windows.window(wid).map(|w| w.frame_monotonic),
+                    parking,
                     all_screen_frames,
                     collect_groups.then_some(&mut update.groups),
-                    matches!(presentation, Presentation::Instant | Presentation::Force),
+                    finish_scrolling,
+                    |wid, location, target| {
+                        if Some(wid) == skip_wid
+                            || !windows.can_place_window(wid)
+                            || !windows
+                                .record(wid)
+                                .is_some_and(|record| record.pending_transfer().is_none())
+                        {
+                            return;
+                        }
+                        parked.push((wid, location, target.round()));
+                    },
                 );
-                let engine = &reactor.layout_manager.layout_engine;
+                let engine = &layout.layout_engine;
                 let bounds = (engine.active_layout_mode_at(space) == LayoutMode::Scrolling)
                     .then(|| {
-                        ScrollingDisplayBounds::for_screen(frame, all_screen_frames.iter().copied())
+                        ScrollingDisplayBounds::for_screen(frame, screens.iter().map(|s| s.frame))
                     })
                     .flatten();
                 if let Some(bounds) = bounds
                     && let Some(workspace) = engine.workspaces().active_workspace(space)
                 {
-                    for (window, frame) in &mut layout {
-                        if reactor.state.windows.workspace_for_window(*window) == Some(workspace)
+                    for (window, frame) in &mut frames {
+                        if self.windows.workspace_for_window(*window) == Some(workspace)
                             && !engine.is_window_floating(*window)
                         {
                             *frame = bounds.apply(*frame);
                         }
                     }
                 }
-                update.frames = layout;
+                update.frames = frames;
                 update.bounds = bounds;
             }
+            self.layout_manager
+                .parking_occluders
+                .reconcile(screen, space, parked, &self.windows);
             if let Some(slot) = inline.iter_mut().find(|slot| slot.is_none()) {
                 *slot = Some(update);
             } else {
@@ -415,29 +386,28 @@ impl LayoutManager {
             else {
                 continue;
             };
-            if !reactor
-                .state
+            if !self
                 .windows
                 .record(window)
                 .and_then(|record| record.pending_transfer())
                 .is_some_and(|operation| operation.requested_space == target)
-                || reactor.assigned_space_for_window_id(window) != Some(target)
+                || self.assigned_space_for_window_id(window) != Some(target)
             {
                 continue;
             }
             // An intervening switch may have parked this window. Place it on
             // its physical display first, then apply its separate parking frame.
-            let active = reactor
+            let active = self
                 .layout_manager
                 .layout_engine
                 .workspaces()
-                .is_window_in_active_workspace(&reactor.state.windows, target, window);
+                .is_window_in_active_workspace(&self.windows, target, window);
             let tile = active
                 .then(|| update.frames.iter().position(|(wid, _)| *wid == window))
                 .flatten();
             let frame = tile.map(|idx| update.frames[idx].1.round()).or(fallback);
             let bounds = tile.and(update.bounds);
-            if reactor.send_transfer_frame(window, target, frame, true, bounds) {
+            if self.send_transfer_frame(window, target, frame, true, bounds) {
                 any_frame_changed = true;
                 if let Some(idx) = tile {
                     // Keep the complete projection for IPC while excluding the
@@ -452,7 +422,7 @@ impl LayoutManager {
                 continue;
             }
             let changed = AnimationManager::apply_layout(
-                reactor,
+                self,
                 update.space,
                 &update.frames[update.placed..],
                 update.presentation,
@@ -463,7 +433,7 @@ impl LayoutManager {
             update.change.layout_changed |= changed && update.presentation != Presentation::Force;
         }
 
-        let active_space = publish_stacks.then(|| reactor.workspace_command_space()).flatten();
+        let active_space = publish_stacks.then(|| self.workspace_command_space()).flatten();
         for CalculatedLayout {
             space,
             frames: layout,
@@ -472,28 +442,27 @@ impl LayoutManager {
             ..
         } in inline.into_iter().flatten().chain(rest)
         {
-            reactor.publish_space_changes(space, change);
-            let stack_line =
-                reactor.communication_manager.stack_line_tx.as_ref().filter(|_| tabs_enabled);
+            self.publish_space_changes(space, change);
+            let stack_line = self.channels.stack_line_tx.as_ref().filter(|_| tabs_enabled);
             let stack_has_fullscreen = (stack_line.is_some() || !groups.is_empty())
-                && reactor
+                && self
                     .layout_manager
                     .layout_engine
                     .active_workspace_for_space_has_fullscreen(space);
             let active_workspace_for_space_has_fullscreen =
                 active_space == Some(space) && stack_has_fullscreen;
             if let Some(tx) = stack_line {
-                Self::publish_stack_tabs(reactor, tx, space, &groups, stack_has_fullscreen, false);
+                self.publish_stack_tabs(tx, space, &groups, stack_has_fullscreen, false);
             }
 
             if !groups.is_empty()
-                && !reactor.communication_manager.event_broadcaster.is_closed()
+                && !self.channels.event_broadcaster.is_closed()
                 && let Some(workspace_id) =
-                    reactor.layout_manager.layout_engine.workspaces().active_workspace(space)
+                    self.layout_manager.layout_engine.workspaces().active_workspace(space)
             {
                 let workspace_index =
-                    reactor.layout_manager.layout_engine.workspaces().active_workspace_idx(space);
-                let workspace_name = reactor
+                    self.layout_manager.layout_engine.workspaces().active_workspace_idx(space);
+                let workspace_name = self
                     .layout_manager
                     .layout_engine
                     .workspace_name(space, workspace_id)
@@ -527,20 +496,20 @@ impl LayoutManager {
                     stacks,
                     active_workspace_has_fullscreen: active_workspace_for_space_has_fullscreen,
                     space_id: space.get(),
-                    display_uuid: reactor.display_uuid_for_space(space),
+                    display_uuid: self.display_uuid_for_space(space),
                 };
-                reactor.publish(event);
+                self.publish(event);
             }
 
             if change.layout_changed {
-                reactor.broadcast_layout_state_changed(
+                self.broadcast_layout_state_changed(
                     space,
                     rift_protocol::EventKind::LayoutChanged,
                     Some(&layout),
                 );
             }
             if changes.selection_changed == Some(space) {
-                reactor.broadcast_layout_state_changed(
+                self.broadcast_layout_state_changed(
                     space,
                     rift_protocol::EventKind::SelectionChanged,
                     Some(&layout),
@@ -549,22 +518,20 @@ impl LayoutManager {
             }
             if let Some(window) = changes.focus_warp
                 && changes.display_warp.is_none()
-                && reactor.layout_manager.layout_engine.active_layout_mode_at(space)
+                && self.layout_manager.layout_engine.active_layout_mode_at(space)
                     == LayoutMode::Scrolling
                 && let Some((_, frame)) = layout.iter().find(|(wid, _)| *wid == window)
             {
                 changes.focus_warp = None;
-                if reactor.screen_for_point(frame.mid()).is_some() {
-                    reactor.warp_mouse(frame.mid());
+                if self.screen_for_point(frame.mid()).is_some()
+                    && let Some((_, warp)) =
+                        changes.focus.as_mut().and_then(|plan| plan.focus_window.as_mut())
+                {
+                    *warp = Some(frame.mid());
                 }
             }
         }
 
         any_frame_changed
     }
-}
-
-/// Manages pending space changes
-pub struct PendingSpaceChangeManager {
-    pub pending_space_change: Option<ForwardedSpaceState>,
 }

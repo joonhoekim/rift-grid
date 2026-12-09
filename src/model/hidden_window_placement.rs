@@ -1,5 +1,7 @@
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 
+use crate::sys::geometry::{CGRectExt, Round};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HideCorner {
     BottomLeft,
@@ -45,17 +47,38 @@ impl ScrollingDisplayBounds {
         Some(bounds)
     }
 
-    pub(crate) fn resize_origin(self, frame: CGRect) -> Option<CGPoint> {
-        (frame.origin.x < self.screen.origin.x || frame.max().x > self.screen.max().x).then_some(
-            CGPoint::new(
-                if self.right {
-                    self.screen.origin.x
-                } else {
-                    self.screen.max().x - HiddenWindowPlacement::REVEAL_PX
-                },
-                self.screen.origin.y,
-            ),
-        )
+    pub(crate) fn pre_resize_origin(
+        self,
+        current: CGRect,
+        target: CGRect,
+    ) -> Option<Option<CGPoint>> {
+        let w = current.size.width.max(target.size.width);
+        let safe = |x: f64| {
+            x >= self.screen.origin.x
+                && x < self.screen.max().x
+                && (!self.right || x + w <= self.screen.max().x)
+        };
+        match (safe(current.origin.x), safe(target.origin.x)) {
+            (true, true) => None,
+            (false, true) => Some(Some(target.origin)),
+            (true, false) => Some(None),
+            (false, false) => Some(Some(if self.right {
+                self.screen.origin
+            } else if current.max().x
+                <= self.screen.origin.x + HiddenWindowPlacement::REVEAL_PX + 1.0
+            {
+                CGPoint::new(
+                    self.screen.max().x - HiddenWindowPlacement::REVEAL_PX,
+                    self.screen.origin.y,
+                )
+            } else {
+                let y = current.origin.y.clamp(
+                    self.screen.origin.y,
+                    (self.screen.max().y - current.size.height).max(self.screen.origin.y),
+                );
+                CGPoint::new(self.screen.origin.x, y)
+            })),
+        }
     }
 
     pub(crate) fn apply(self, mut frame: CGRect) -> CGRect {
@@ -75,6 +98,18 @@ impl ScrollingDisplayBounds {
             (self.screen.max().y - frame.size.height).max(self.screen.origin.y),
         );
         frame
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ParkingLocation {
+    pub corner: HideCorner,
+    pub bottom: bool,
+}
+
+impl ParkingLocation {
+    pub(crate) fn index(self) -> usize {
+        2 * usize::from(self.bottom) + usize::from(self.corner == HideCorner::BottomRight)
     }
 }
 
@@ -99,38 +134,80 @@ impl HiddenWindowPlacement {
         width * height
     }
 
-    pub fn calculate(
+    /// Physical x bounds (so a side Dock never pushes slivers inward) with usable y bounds.
+    pub(crate) fn parking_bounds(physical: CGRect, usable: CGRect) -> CGRect {
+        CGRect::new(
+            CGPoint::new(physical.origin.x, usable.origin.y),
+            CGSize::new(physical.size.width, usable.size.height),
+        )
+        .intersection(&physical)
+    }
+
+    pub(crate) fn calculate(
         screen: CGRect,
         window: CGRect,
         preferred_corner: HideCorner,
         other_screens: &[CGRect],
-    ) -> CGRect {
+    ) -> (CGRect, ParkingLocation) {
         let overlap = |candidate: &CGRect| {
             other_screens
                 .iter()
-                .filter(|other| **other != screen)
+                .filter(|other| !other.contains_rect(screen))
                 .map(|other| Self::intersection_area(*candidate, *other))
                 .sum::<f64>()
         };
         // A bottom corner lands on any display stacked below; parking just past the
         // side edge, top-aligned and no taller than the display, avoids that.
         let corners = [preferred_corner, preferred_corner.opposite()];
-        let bottom = corners.map(|corner| Self::rect_for_corner(screen, window, corner));
-        let side = bottom.map(|rect| {
-            CGRect::new(
-                CGPoint::new(rect.origin.x, screen.origin.y),
-                CGSize::new(window.size.width, window.size.height.min(screen.size.height)),
-            )
-        });
-        bottom
+        [true, false]
             .into_iter()
-            .chain(side)
+            .flat_map(|bottom| {
+                corners.map(|corner| {
+                    let mut frame = Self::rect_for_corner(screen, window, corner);
+                    if !bottom {
+                        frame.origin.y = screen.origin.y;
+                        frame.size.height = window.size.height.min(screen.size.height);
+                    }
+                    (frame, ParkingLocation { corner, bottom })
+                })
+            })
             // Score each candidate once; a comparator otherwise rescans all
             // displays for the current best candidate on every comparison.
-            .map(|candidate| (candidate, overlap(&candidate)))
+            .map(|candidate| (candidate, overlap(&candidate.0)))
             .min_by(|(_, a), (_, b)| a.total_cmp(b))
             .map(|(candidate, _)| candidate)
-            .unwrap_or(window)
+            .expect("four parking candidates")
+    }
+
+    pub(crate) fn calculate_resized(
+        screen: CGRect,
+        original: CGRect,
+        size: CGSize,
+        screens: &[CGRect],
+    ) -> Option<(CGRect, ParkingLocation)> {
+        let (target, location) = Self::calculate(
+            screen,
+            CGRect::new(original.origin, size),
+            HideCorner::BottomRight,
+            screens,
+        );
+        // AX may move before resizing, or retain the original size if a setter
+        // fails. Leave the resize for activation if either footprint could show.
+        let footprint = CGRect::new(
+            target.origin,
+            CGSize::new(
+                size.width.max(original.size.width),
+                size.height.max(original.size.height),
+            ),
+        )
+        .round();
+        let exposed = screen.intersection(&footprint);
+        (target.size == size
+            && (exposed.size.width <= Self::REVEAL_PX || exposed.size.height == 0.0)
+            && screens.iter().all(|display| {
+                display.contains_rect(screen) || Self::intersection_area(*display, footprint) == 0.0
+            }))
+        .then_some((target, location))
     }
 
     pub fn is_hidden(screen: CGRect, window: CGRect, other_screens: &[CGRect]) -> bool {
@@ -144,7 +221,7 @@ impl HiddenWindowPlacement {
             || visible_height <= Self::VISIBLE_THRESHOLD_PX
             || [HideCorner::BottomLeft, HideCorner::BottomRight]
                 .into_iter()
-                .any(|corner| Self::calculate(screen, window, corner, other_screens) == window)
+                .any(|corner| Self::calculate(screen, window, corner, other_screens).0 == window)
     }
 }
 
@@ -183,7 +260,7 @@ mod tests {
 
     #[test]
     fn anchors_to_requested_corner() {
-        let hidden = HiddenWindowPlacement::calculate(
+        let (hidden, _) = HiddenWindowPlacement::calculate(
             rect(0.0, 0.0, 1000.0, 800.0),
             rect(10.0, 20.0, 200.0, 100.0),
             HideCorner::BottomRight,
@@ -195,7 +272,7 @@ mod tests {
     #[test]
     fn avoids_an_adjacent_monitor() {
         let screen = rect(0.0, 0.0, 1000.0, 800.0);
-        let hidden = HiddenWindowPlacement::calculate(
+        let (hidden, _) = HiddenWindowPlacement::calculate(
             screen,
             rect(0.0, 0.0, 200.0, 100.0),
             HideCorner::BottomRight,
@@ -205,13 +282,34 @@ mod tests {
     }
 
     #[test]
+    fn parking_resize_requires_room_for_both_sizes() {
+        let screen = rect(0., 0., 1000., 800.);
+        let right = rect(1000., 0., 900., 800.);
+        let window = rect(10., 20., 600., 300.);
+        let bigger = CGSize::new(700., 400.);
+        let (parked, _) =
+            HiddenWindowPlacement::calculate_resized(screen, window, bigger, &[right]).unwrap();
+        assert_eq!(parked, rect(-699., 799., 700., 400.));
+        let smaller = CGSize::new(500., 200.);
+        assert!(
+            HiddenWindowPlacement::calculate_resized(screen, window, smaller, &[right]).is_none()
+        );
+    }
+
+    #[test]
     fn parks_beside_the_display_when_another_display_sits_below() {
         let upper = rect(81.0, -1049.0, 1920.0, 1049.0);
-        let lower = rect(0.0, 40.0, 2056.0, 1289.0);
+        let usable = rect(81.0, -1017.0, 1860.0, 1017.0);
+        let lower = rect(0.0, 0.0, 2056.0, 1289.0);
         let window = rect(16.0, 100.0, 1007.0, 1219.0);
-        let hidden =
-            HiddenWindowPlacement::calculate(upper, window, HideCorner::BottomRight, &[lower]);
-        assert_eq!(hidden, rect(2000.0, -1049.0, 1007.0, 1049.0));
-        assert!(HiddenWindowPlacement::is_hidden(upper, hidden, &[lower]));
+        let parking = HiddenWindowPlacement::parking_bounds(upper, usable);
+        let (hidden, _) =
+            HiddenWindowPlacement::calculate(parking, window, HideCorner::BottomRight, &[
+                upper, lower,
+            ]);
+        assert_eq!(hidden, rect(2000.0, -1017.0, 1007.0, 1017.0));
+        assert!(HiddenWindowPlacement::is_hidden(parking, hidden, &[
+            upper, lower
+        ]));
     }
 }

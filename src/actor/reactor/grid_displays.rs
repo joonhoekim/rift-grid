@@ -65,7 +65,7 @@ impl Reactor {
 
     fn grid_has_windows(&self, space: SpaceId, grid: usize) -> bool {
         self.layout_manager.layout_engine.workspaces().grid_has_windows(
-            &self.state.windows,
+            &self.windows,
             space,
             grid,
         )
@@ -127,7 +127,7 @@ impl Reactor {
         }
         let shown = self.layout_manager.layout_engine.active_grid(source) == Some(grid);
         let Some((response, moved)) = self.layout_manager.layout_engine.move_grid_to_space(
-            &mut self.state.windows,
+            &mut self.windows,
             source,
             target,
             grid,
@@ -356,7 +356,7 @@ mod tests {
                 assert!(reactor.grid_has_windows(right, 1));
                 reactor.space_state.command_space = Some(right);
                 reactor.handle_test_layout_command(LayoutCommand::Grid(3));
-                reactor.handle_event(Event::WindowServerFocusChanged(window, left));
+                reactor.handle_event(Event::WindowServerFocusChanged(window, left, None));
                 assert_eq!(grid(&reactor, right), Some(2));
                 assert_eq!(reactor.raw_command_space(), Some(left));
             }

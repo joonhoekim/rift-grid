@@ -20,7 +20,8 @@ pub enum Event {
         workspaces: Vec<crate::model::server::RuntimeWorkspaceData>,
     },
     PumpPreviews,
-    DesktopBackgroundReady(u32),
+    DesktopBackgroundReady(u32, u64),
+    DesktopDisplays(Vec<crate::sys::screen::ScreenInfo>),
     /// The wallpaper was changed: capture it before the Overview opens.
     WallpaperChanged,
     ShowAll,
@@ -30,6 +31,7 @@ pub enum Event {
     RefreshCurrentWorkspace,
     DropFinished(super::app::WindowId, bool),
     ActivationTarget(reactor::OverviewTarget),
+    FocusOutcome(std::time::Instant, bool),
     Configure(MissionControlSettings, bool),
     Input(Input),
     /// The focus, the windows or the active workspace changed.
@@ -319,6 +321,14 @@ impl MissionControlActor {
                     {
                         for _ in 0..32 {
                             let Ok((next_span, next)) = self.rx.try_recv() else { break };
+                            // Tab still wraps when directional movement stops at the edges.
+                            if self.settings.prevent_wrapping
+                                && (matches!(event, Event::Input(Input::Cycle(_)))
+                                    || matches!(next, Event::Input(Input::Cycle(_))))
+                            {
+                                pending_event = Some((next_span, next));
+                                break;
+                            }
                             if let Err(next) = merge_motion(&mut event, next) {
                                 pending_event = Some((next_span, next));
                                 break;
@@ -326,7 +336,7 @@ impl MissionControlActor {
                         }
                     }
                     let _guard = span.enter();
-                    self.handle(event);
+                    objc2::rc::autoreleasepool(|_| self.handle(event));
                     if !self.settings.enabled { break; }
                 }
             }
@@ -404,6 +414,7 @@ impl MissionControlActor {
         if let Some(mut session) = self.session.take() {
             session.retain_previews(&mut self.cache);
             drop(session);
+            cgs::compositor::preview::PreviewCaptureSession::relieve_memory_after_parking(self.mtm);
         }
         self.input_tx
             .send(super::input::Request::SetMissionControlActive(false, Vec::new()));
@@ -470,9 +481,17 @@ impl MissionControlActor {
                 }
             }
             Event::WallpaperChanged => self.backgrounds.sync(self.mtm, &self.tx, true),
-            Event::DesktopBackgroundReady(display) => {
-                if let Some(image) = self.backgrounds.image(display)
-                    && let Some(session) = &self.session
+            Event::DesktopDisplays(screens) => {
+                if self.backgrounds.displays_changed(&screens) {
+                    if let Some(cache) = &mut self.cache {
+                        cache.retain_displays(&screens);
+                    }
+                    self.backgrounds.sync(self.mtm, &self.tx, true);
+                }
+            }
+            Event::DesktopBackgroundReady(display, generation) => {
+                if let Some(image) = self.backgrounds.ready(display, generation)
+                    && let Some(session) = &mut self.session
                 {
                     session.set_desktop_background(display, image);
                 }
@@ -480,6 +499,14 @@ impl MissionControlActor {
             Event::ActivationTarget(target) => {
                 if let Some(session) = &mut self.session {
                     session.activation_target(target);
+                }
+            }
+            Event::FocusOutcome(stamp, focused) => {
+                if let Some(session) = &mut self.session
+                    && session.focus_outcome(stamp, focused)
+                    && session.handoff_ready()
+                {
+                    self.close();
                 }
             }
             Event::DropFinished(window, changed) => {

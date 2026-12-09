@@ -37,13 +37,9 @@ impl Reactor {
         &mut self,
         space: crate::sys::screen::SpaceId,
     ) -> Vec<crate::model::virtual_workspace::VirtualWorkspaceId> {
-        self.layout_manager
-            .layout_engine
-            .workspaces_mut()
-            .list_workspaces(space)
-            .iter()
-            .map(|(id, _)| *id)
-            .collect()
+        let workspaces = self.layout_manager.layout_engine.workspaces_mut();
+        workspaces.ensure_space_initialized(space);
+        workspaces.workspace_ids(space)
     }
 
     pub fn test_workspace(
@@ -51,7 +47,11 @@ impl Reactor {
         space: crate::sys::screen::SpaceId,
         index: usize,
     ) -> crate::model::virtual_workspace::VirtualWorkspaceId {
-        self.test_workspace_ids(space)[index]
+        self.layout_manager
+            .layout_engine
+            .workspaces_mut()
+            .workspace_id_at(space, Some(index))
+            .expect("test workspace should exist")
     }
 
     pub fn test_workspace_for_window(
@@ -60,15 +60,14 @@ impl Reactor {
         wid: WindowId,
     ) -> Option<crate::model::virtual_workspace::VirtualWorkspaceId> {
         self.layout_manager.layout_engine.workspaces().workspace_for_window(
-            &self.state.windows,
+            &self.windows,
             space,
             wid,
         )
     }
 
     pub fn test_window_server_id(&self, wid: WindowId) -> WindowServerId {
-        self.state
-            .windows
+        self.windows
             .window(wid)
             .and_then(|window| window.info.sys_id)
             .expect("test window should have a WindowServer identity")
@@ -78,7 +77,7 @@ impl Reactor {
         self.layout_manager
             .layout_engine
             .workspaces()
-            .windows_in_active_workspace(&self.state.windows, space)
+            .windows_in_active_workspace(&self.windows, space)
     }
 
     pub fn test_workspace_windows(
@@ -87,7 +86,7 @@ impl Reactor {
         workspace: crate::model::virtual_workspace::VirtualWorkspaceId,
     ) -> Vec<WindowId> {
         if self.layout_manager.layout_engine.workspaces()[workspace].space == space {
-            self.state.windows.workspace_windows(workspace)
+            self.windows.workspace_windows(workspace)
         } else {
             Vec::new()
         }
@@ -100,7 +99,7 @@ impl Reactor {
         workspace: crate::model::virtual_workspace::VirtualWorkspaceId,
     ) -> bool {
         self.layout_manager.layout_engine.workspaces_mut().assign_window_to_workspace(
-            &mut self.state.windows,
+            &mut self.windows,
             space,
             wid,
             workspace,
@@ -126,7 +125,7 @@ impl Reactor {
 
     pub fn handle_test_workspace_command(&mut self, space: SpaceId, command: &LayoutCommand) {
         let _ = self.layout_manager.layout_engine.handle_virtual_workspace_command(
-            &mut self.state.windows,
+            &mut self.windows,
             space,
             command,
         );
@@ -164,12 +163,12 @@ impl Reactor {
             Presentation::Animated
         };
         changes.arrange(space, policy);
-        super::LayoutManager::commit(self, &mut changes)
+        self.commit_layouts(&mut changes)
     }
 
     pub fn mark_test_window_visible_in_space(&mut self, wsid: WindowServerId, space: SpaceId) {
-        self.state.windows.set_window_server_space(wsid, Some(space));
-        self.state.windows.mark_window_visible(wsid);
+        self.windows.set_window_server_space(wsid, Some(space));
+        self.windows.mark_window_visible(wsid);
     }
 
     pub fn discover_test_windows(
@@ -205,7 +204,7 @@ impl Reactor {
 
     pub fn add_test_app_with_info(&mut self, pid: pid_t, bundle_id: &str, name: &str) {
         let (app_tx, _app_rx) = actor::channel();
-        self.app_manager.apps.insert(pid, super::AppState {
+        self.apps.insert(pid, super::AppState {
             info: AppInfo {
                 bundle_id: Some(bundle_id.to_string()),
                 localized_name: Some(name.to_string()),
@@ -233,7 +232,7 @@ impl Reactor {
         is_manageable: bool,
     ) {
         self.track_test_window_server_info(wsid, wid.pid, frame);
-        self.state.windows.mark_window_visible(wsid);
+        self.windows.mark_window_visible(wsid);
         self.insert_test_window(wid, wsid, space, frame, is_manageable);
     }
 
@@ -243,13 +242,14 @@ impl Reactor {
         pid: pid_t,
         frame: CGRect,
     ) {
-        self.state.windows.track_window_server_info(WindowServerInfo {
+        self.windows.track_window_server_info(WindowServerInfo {
             id: wsid,
             pid,
             layer: 0,
             frame,
             min_frame: frame.size,
             max_frame: frame.size,
+            attributes: Default::default(),
         });
     }
 
@@ -261,8 +261,8 @@ impl Reactor {
         frame: CGRect,
         is_manageable: bool,
     ) {
-        self.state.windows.track_window_server_id(wsid, wid);
-        self.state.windows.set_window_server_space(wsid, space);
+        self.windows.track_window_server_id(wsid, wid);
+        self.windows.set_window_server_space(wsid, space);
         self.insert_test_window_state(wid, frame, Some(wsid), is_manageable);
     }
 
@@ -273,7 +273,7 @@ impl Reactor {
         sys_id: Option<WindowServerId>,
         is_manageable: bool,
     ) {
-        self.state.windows.insert_window(wid, super::WindowState {
+        self.windows.insert_window(wid, super::WindowState {
             native_transient: false,
             info: WindowInfo {
                 has_native_tabs: false,
@@ -290,6 +290,7 @@ impl Reactor {
                 path: None,
                 ax_role: None,
                 ax_subrole: None,
+                ignores_mouse_events: false,
             },
             frame_monotonic: frame,
             is_manageable,
@@ -476,6 +477,7 @@ pub fn make_window_info(
         path: None,
         ax_role: None,
         ax_subrole: None,
+        ignores_mouse_events: false,
     }
 }
 
@@ -557,6 +559,7 @@ impl Apps {
                         frame: info.frame,
                         min_frame: CGSize::ZERO,
                         max_frame: CGSize::ZERO,
+                        attributes: Default::default(),
                     })
                     .collect()
             } else {
@@ -577,8 +580,34 @@ impl Apps {
     pub fn simulate_until_quiet(&mut self, reactor: &mut Reactor) {
         let mut requests = self.requests();
         while !requests.is_empty() {
+            let focus = requests.iter().find_map(|request| match request {
+                Request::Focus(window, authority, _) if authority.is_current() => {
+                    Some((*window, authority.clone()))
+                }
+                _ => None,
+            });
             for event in self.simulate_events_for_requests(requests) {
                 reactor.handle_event(event);
+            }
+            if let Some((window, authority)) = focus
+                && authority.try_issue()
+                && let Some(space) = reactor.focus.pending().and_then(|intent| intent.space)
+            {
+                if !reactor.main_window_tracker.is_globally_frontmost(window.pid) {
+                    reactor.handle_event(Event::ApplicationGloballyActivated(window.pid));
+                    reactor.handle_event(Event::ApplicationMainWindowChanged(
+                        window.pid,
+                        Some(window),
+                        Quiet::No,
+                    ));
+                    reactor.handle_event(Event::ApplicationActivated(window.pid, Quiet::No));
+                }
+                reactor.handle_event(Event::WindowServerFocusChanged(window, space, None));
+                reactor.handle_event(Event::FocusExecuted(
+                    window,
+                    authority.generation,
+                    super::focus::FocusExecution::Issued,
+                ));
             }
             requests = self.requests();
         }
@@ -702,7 +731,10 @@ impl Apps {
                         None,
                     ));
                 }
-                Request::Raise(..) => todo!(),
+                Request::Stack(_, authority) if authority.is_current() => {
+                    events.push(Event::StackFinished(authority.generation));
+                }
+                Request::Focus(..) | Request::Stack(..) => {}
                 // The test says how the window goes.
                 Request::CloseWindow(..) => {}
             }

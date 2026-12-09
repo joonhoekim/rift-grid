@@ -10,7 +10,7 @@ use super::{Direction, FloatingManager, LayoutId, LayoutSystemKind, ResizeOrient
 use crate::actor::app::AppInfo;
 use crate::actor::app::{WindowId, pid_t};
 use crate::common::collections::{HashMap, HashSet};
-use crate::common::config::{LayoutMode, LayoutSettings, WorkspaceSelector};
+use crate::common::config::{LayoutMode, LayoutSettings, WindowInsertionPoint, WorkspaceSelector};
 use crate::layout_engine::LayoutSystem;
 use crate::layout_engine::floating::FloatingFullscreenKind;
 use crate::layout_engine::systems::{
@@ -195,8 +195,12 @@ impl LayoutConstraints {
         screen: CGRect,
         gaps: &crate::common::config::GapSettings,
     ) {
-        if let LayoutSystemKind::Scrolling(scrolling) = system {
-            scrolling.prepare(layout, screen, &self.windows, Some(self.revision), gaps);
+        match system {
+            LayoutSystemKind::Scrolling(scrolling) => {
+                scrolling.prepare(layout, screen, &self.windows, Some(self.revision), gaps);
+            }
+            LayoutSystemKind::Bsp(bsp) => bsp.prepare_split_area(layout, screen, gaps),
+            _ => {}
         }
     }
 }
@@ -213,6 +217,7 @@ pub struct LayoutEngine {
     floating_positions: FloatingPositionStore,
     app_rules: AppRuleEngine,
     focused_window: Option<WindowId>,
+    insertion_cursor: Option<(SpaceId, VirtualWorkspaceId, LayoutId, WindowId)>,
     window_layout_constraints: LayoutConstraints,
     workspaces: WorkspaceStore,
     layout_settings: LayoutSettings,
@@ -229,6 +234,8 @@ pub struct LayoutEngine {
     native_layouts:
         HashMap<VirtualWorkspaceId, (LayoutSystemKind, super::workspaces::WorkspaceLayoutState)>,
     native_reconcile_batch: Option<HashSet<VirtualWorkspaceId>>,
+    // Tile changes awaiting the next presentation of their owning Space.
+    retile_workspaces: HashSet<VirtualWorkspaceId>,
     // Windows a display departure moved to another display, by where they came from.
     evicted: HashMap<WindowId, EvictedWindow>,
 }
@@ -260,6 +267,7 @@ impl LayoutEngine {
         &mut self,
         request: crate::layout_engine::WindowDropRequest,
     ) -> bool {
+        self.insertion_cursor = None;
         if self.active_layout_mode_at(request.space) == LayoutMode::Floating {
             return false;
         }
@@ -616,6 +624,9 @@ impl LayoutEngine {
         if mode == LayoutMode::Scrolling {
             self.sync_scrolling_widths_for_space(space);
         }
+        if mode != LayoutMode::Floating {
+            self.retile_workspaces.insert(workspace_id);
+        }
 
         true
     }
@@ -711,6 +722,7 @@ impl LayoutEngine {
 
 impl LayoutEngine {
     pub fn set_layout_settings(&mut self, settings: &LayoutSettings) {
+        self.insertion_cursor = None;
         if &self.layout_settings != settings {
             self.apply_layout_settings(settings);
         }
@@ -854,6 +866,7 @@ impl LayoutEngine {
         space: SpaceId,
         focus_window: Option<WindowId>,
     ) {
+        self.insertion_cursor = None;
         let Some(workspace_id) = self.workspaces.active_workspace(space) else {
             self.focused_window = None;
             return;
@@ -888,6 +901,7 @@ impl LayoutEngine {
         workspace_id: VirtualWorkspaceId,
         preferred_focus_window: Option<WindowId>,
     ) -> EventResponse {
+        self.insertion_cursor = None;
         if !self.workspaces.set_active_workspace(space, workspace_id) {
             return EventResponse::default();
         }
@@ -1032,35 +1046,53 @@ impl LayoutEngine {
     fn move_focus_internal(
         &mut self,
         window_store: &mut WindowStore,
-        space: SpaceId,
+        current: (SpaceId, VirtualWorkspaceId, LayoutId),
         visible_spaces: &[SpaceId],
         visible_space_frames: &HashMap<SpaceId, CGRect>,
         direction: Direction,
         is_floating: bool,
     ) -> EventResponse {
-        let Some((ws_id, layout)) = self.workspaces.active_layout_for_space(space) else {
-            warn!(
-                "No active workspace/layout for space {:?}; move_focus ignored",
-                space
-            );
-            return EventResponse::default();
+        let (space, ws_id, layout) = current;
+        let previous = if is_floating {
+            self.focused_window
+        } else {
+            self.workspaces[ws_id].layout_system.selected_window(layout)
         };
 
         let commit = |engine: &mut Self,
                       window_store: &mut WindowStore,
-                      (space, ws, layout),
+                      (destination, ws, target_layout),
                       window,
                       raise_windows| {
-            let response = EventResponse {
+            let mut response = EventResponse {
                 changed: true,
                 focus_window: Some(window),
                 raise_windows,
                 ..Default::default()
             };
-            engine.apply_focus_response(window_store, space, ws, layout, &response);
+            if engine.layout_settings.exit_fullscreen_on_move_focus
+                && let Some(previous) = previous.filter(|&previous| previous != window)
+            {
+                if is_floating {
+                    if engine.floating.fullscreen_kind(previous).is_some()
+                        && !window_store.is_window_native_fullscreen_suspended(previous)
+                    {
+                        engine.floating.set_fullscreen(previous, None);
+                        response.layout_space = Some(space);
+                    }
+                } else if engine.workspaces[ws_id]
+                    .layout_system
+                    .edit(layout, LayoutEdit::ExitFullscreen(previous))
+                    .changed()
+                {
+                    // A saved layout could otherwise restore the fullscreen flags.
+                    engine.native_layouts.remove(&ws_id);
+                    response.layout_space = Some(space);
+                }
+            }
+            engine.apply_focus_response(window_store, destination, ws, target_layout, &response);
             response
         };
-        let current = (space, ws_id, layout);
         let visible =
             |engine: &Self,
              windows: &WindowStore,
@@ -1076,7 +1108,7 @@ impl LayoutEngine {
             let windows = self.active_floating_windows_in_workspace(window_store, space);
             if matches!(direction, Direction::Left | Direction::Right)
                 && windows.len() > 1
-                && let Some(index) = windows.iter().position(|&w| Some(w) == self.focused_window)
+                && let Some(index) = windows.iter().position(|&w| Some(w) == previous)
             {
                 let step = if direction == Direction::Left {
                     windows.len() - 1
@@ -1099,7 +1131,6 @@ impl LayoutEngine {
         }
 
         let system = &mut self.workspaces[ws_id].layout_system;
-        let previous = system.selected_window(layout);
         let focus = system.focus(layout, Focus::Direction(direction));
         if let Some(window) = self.filter_active_workspace_window(window_store, space, focus.window)
         {
@@ -1438,9 +1469,11 @@ impl LayoutEngine {
             let projected = workspace
                 .active_layout()
                 .is_some_and(|layout| workspace.layout_system.contains_window(layout, wid));
-            let changed = (workspace.layout_system.set_window_participation(wid, false)
-                && projected)
-                || self.floating.is_active(workspace.space, wid);
+            let changed = workspace.layout_system.set_window_participation(wid, false) && projected;
+            if changed {
+                self.retile_workspaces.insert(assignment);
+            }
+            let changed = changed || self.floating.is_active(workspace.space, wid);
             self.floating.remove_active_for_window(wid);
             if self.focused_window == Some(wid) {
                 self.focused_window = None;
@@ -1489,6 +1522,9 @@ impl LayoutEngine {
             let projected = workspace
                 .active_layout()
                 .is_some_and(|layout| workspace.layout_system.contains_window(layout, wid));
+            if projected && workspace.layout_system.window_participates(wid) {
+                self.retile_workspaces.insert(assignment);
+            }
             workspace.layout_system.update(WindowChange::Remove(wid));
             if workspace.last_focused() == Some(wid) {
                 workspace.set_last_focused(None);
@@ -1496,18 +1532,26 @@ impl LayoutEngine {
             return (projected || self.floating.is_active(workspace.space, wid))
                 .then_some(workspace.space);
         }
-        let active_space = self.space_with_window(wid);
+        let mut projected_space = self.space_with_window(wid);
 
         // The store may already have dropped the record (for example after
         // WindowDestroyed). Layout membership is only a projection, so scrub
         // every tree when its authoritative assignment is unavailable.
-        for workspace in self.workspaces.workspaces.values_mut() {
+        for (id, workspace) in self.workspaces.workspaces.iter_mut() {
+            if workspace.layout_system.window_participates(wid)
+                && workspace
+                    .active_layout()
+                    .is_some_and(|layout| workspace.layout_system.contains_window(layout, wid))
+            {
+                self.retile_workspaces.insert(id);
+                projected_space = Some(workspace.space);
+            }
             workspace.layout_system.update(WindowChange::RemoveAndRebalance(wid));
             if workspace.last_focused() == Some(wid) {
                 workspace.set_last_focused(None);
             }
         }
-        active_space
+        projected_space
     }
 
     fn add_window_to_layout(
@@ -1551,9 +1595,33 @@ impl LayoutEngine {
                 {
                     self.preserve_scrolling_window_width(window_store, wid);
                 }
-                self.workspaces[assigned_workspace]
-                    .layout_system
-                    .update(WindowChange::Add(layout, wid, None));
+                let mode = self.workspaces[assigned_workspace].layout_mode;
+                let system = &mut self.workspaces[assigned_workspace].layout_system;
+                if self.focused_window.is_some()
+                    && self.layout_settings.window_insertion_point_for(mode)
+                        == WindowInsertionPoint::NextToSelection
+                {
+                    if let Some((cursor_space, workspace, cursor_layout, anchor)) =
+                        self.insertion_cursor
+                        && (cursor_space, workspace, cursor_layout)
+                            == (space, assigned_workspace, layout)
+                        && system.window_participates(anchor)
+                        && system.selected_window(layout) != Some(anchor)
+                        && system.contains_window(layout, anchor)
+                    {
+                        let _ = system.focus(layout, Focus::Select(anchor));
+                    }
+                    self.insertion_cursor = Some((space, assigned_workspace, layout, wid));
+                }
+                if let LayoutSystemKind::Bsp(bsp) = system {
+                    bsp.insert_with_constraints(
+                        layout,
+                        wid,
+                        &self.window_layout_constraints.windows,
+                    );
+                } else {
+                    system.update(WindowChange::Add(layout, wid, None));
+                }
                 inserted = true;
             }
         } else {
@@ -1566,7 +1634,12 @@ impl LayoutEngine {
         if inserted {
             self.restore_native_layout(window_store, assigned_workspace, Some(wid));
         }
-        resumed || self.projected_space_in(assigned_workspace, wid) != active_space_before
+        if !should_be_floating && (inserted || resumed) {
+            self.retile_workspaces.insert(assigned_workspace);
+        }
+        inserted
+            || resumed
+            || self.projected_space_in(assigned_workspace, wid) != active_space_before
     }
 
     fn preserve_scrolling_window_width(&mut self, window_store: &WindowStore, wid: WindowId) {
@@ -1625,6 +1698,15 @@ impl LayoutEngine {
                 .active_layout()
                 .is_some_and(|layout| current.layout_system.contains_window(layout, window));
         (visible || self.floating.is_active(current.space, window)).then_some(current.space)
+    }
+
+    pub(crate) fn space_with_layout_member(&self, wid: WindowId) -> Option<SpaceId> {
+        self.workspaces.workspaces.values().find_map(|workspace| {
+            workspace
+                .active_layout()
+                .filter(|&layout| workspace.layout_system.contains_window(layout, wid))
+                .map(|_| workspace.space)
+        })
     }
 
     pub(crate) fn space_with_window(&self, wid: WindowId) -> Option<SpaceId> {
@@ -1752,6 +1834,7 @@ impl LayoutEngine {
             focused_window: None,
             grid: Default::default(),
             cells: Default::default(),
+            insertion_cursor: None,
             window_layout_constraints: LayoutConstraints::default(),
             workspaces,
             layout_settings: layout_settings.clone(),
@@ -1761,6 +1844,7 @@ impl LayoutEngine {
             scroll_boundary: None,
             native_layouts: HashMap::default(),
             native_reconcile_batch: None,
+            retile_workspaces: HashSet::default(),
             evicted: HashMap::default(),
         }
     }
@@ -1875,6 +1959,13 @@ impl LayoutEngine {
         app_rule_outcome: &mut AppRuleOutcome,
     ) -> EventResponse {
         debug!(?event);
+        match &event {
+            LayoutEvent::WindowFocused(_, wid) if self.focused_window != Some(*wid) => {
+                self.insertion_cursor = None;
+            }
+            LayoutEvent::WindowResized { .. } => self.insertion_cursor = None,
+            _ => {}
+        }
         // Claims keep a nonparticipating canonical slot until release. Ordinary
         // observations cannot reactivate it; destruction ends the claim first.
         if let LayoutEvent::WindowAdded(_, wid)
@@ -1928,6 +2019,7 @@ impl LayoutEngine {
                                 ax_role: info.ax_role.as_deref(),
                                 ax_subrole: info.ax_subrole.as_deref(),
                                 window_tags: None,
+                                initial_size: None,
                             },
                             false,
                         )
@@ -2004,6 +2096,9 @@ impl LayoutEngine {
                 if source_workspace.is_some() {
                     if should_float && !relocated {
                         membership_changed |= self.workspace_contains_window(target_workspace, wid);
+                        if self.active_workspace_contains_window(space, target_workspace, wid) {
+                            self.retile_workspaces.insert(target_workspace);
+                        }
                         self.workspaces[target_workspace]
                             .layout_system
                             .update(WindowChange::Remove(wid));
@@ -2080,19 +2175,19 @@ impl LayoutEngine {
                 for (system, _) in self.native_layouts.values_mut() {
                     system.update(WindowChange::CloseApp(pid));
                 }
-                let changed = self.workspaces.layout_spaces().into_iter().any(|space| {
-                    self.workspaces.active_layout_for_space(space).is_some_and(
-                        |(workspace, layout)| {
-                            self.workspaces[workspace]
-                                .layout_system
-                                .has_windows_for_app(layout, pid)
-                        },
-                    )
-                });
+                let mut changed = false;
                 if self.focused_window.is_some_and(|wid| wid.pid == pid) {
+                    self.insertion_cursor = None;
                     self.focused_window = None;
                 }
-                for (_, ws) in self.workspaces.workspaces.iter_mut() {
+                for (id, ws) in self.workspaces.workspaces.iter_mut() {
+                    if ws
+                        .active_layout()
+                        .is_some_and(|layout| ws.layout_system.has_windows_for_app(layout, pid))
+                    {
+                        self.retile_workspaces.insert(id);
+                        changed = true;
+                    }
                     ws.layout_system.update(WindowChange::CloseApp(pid));
                     if ws.last_focused().is_some_and(|wid| wid.pid == pid) {
                         ws.set_last_focused(None);
@@ -2237,6 +2332,7 @@ impl LayoutEngine {
         visible_space_frames: &HashMap<SpaceId, CGRect>,
         command: LayoutCommand,
     ) -> EventResponse {
+        self.insertion_cursor = None;
         if !matches!(
             command,
             LayoutCommand::NextWindow
@@ -2544,7 +2640,7 @@ impl LayoutEngine {
                 );
                 return self.move_focus_internal(
                     window_store,
-                    space,
+                    (space, workspace_id, layout),
                     visible_spaces,
                     visible_space_frames,
                     direction,
@@ -2680,10 +2776,16 @@ impl LayoutEngine {
                     }
                     _ => unreachable!(),
                 };
-                self.workspaces[workspace_id]
-                    .layout_system
-                    .edit(layout, LayoutEdit::Resize { amount, orientation })
-                    .discard();
+                let edit = LayoutEdit::Resize { amount, orientation };
+                match &mut self.workspaces[workspace_id].layout_system {
+                    LayoutSystemKind::Bsp(bsp) => bsp.edit_with_constraints(
+                        layout,
+                        edit,
+                        &self.window_layout_constraints.windows,
+                    ),
+                    system => system.edit(layout, edit),
+                }
+                .discard();
                 EventResponse::default()
             }
             LayoutCommand::AdjustMasterRatio(_)
@@ -2807,9 +2909,11 @@ impl LayoutEngine {
             gaps,
             stack_line,
             get_window_frame,
+            screen,
             all_screens,
             None,
             false,
+            |_, _, _| {},
         )
     }
 
@@ -2821,9 +2925,11 @@ impl LayoutEngine {
         gaps: &crate::common::config::GapSettings,
         stack_line: crate::common::config::StackLineReserve,
         get_window_frame: F,
+        parking: CGRect,
         all_screens: &[CGRect],
         groups: Option<&mut Vec<GroupContainerInfo>>,
         finish_scrolling: bool,
+        mut parked: impl FnMut(WindowId, crate::model::hidden_window_placement::ParkingLocation, CGRect),
     ) -> Vec<(WindowId, CGRect)>
     where
         F: Fn(WindowId) -> Option<CGRect>,
@@ -2833,7 +2939,7 @@ impl LayoutEngine {
         let center = screen.mid();
         let floating_frame = |window, candidate: Option<CGRect>| {
             candidate
-                .filter(|rect| !HiddenWindowPlacement::is_hidden(screen, *rect, all_screens))
+                .filter(|rect| !HiddenWindowPlacement::is_hidden(parking, *rect, all_screens))
                 .unwrap_or_else(|| {
                     let size = get_window_frame(window)
                         .map_or(CGSize::new(500.0, 500.0), |frame| frame.size);
@@ -2845,6 +2951,7 @@ impl LayoutEngine {
         };
 
         if let Some(active_workspace_id) = self.workspaces.active_workspace(space) {
+            self.retile_workspaces.remove(&active_workspace_id);
             if let Some(layout) = self.workspaces.active_layout(space, active_workspace_id) {
                 let constraints = &self.window_layout_constraints.windows;
                 if let LayoutSystemKind::Floating(system) =
@@ -2852,7 +2959,7 @@ impl LayoutEngine {
                 {
                     system.initialize_frames(layout, screen, constraints, &|wid| {
                         get_window_frame(wid).filter(|frame| {
-                            !HiddenWindowPlacement::is_hidden(screen, *frame, all_screens)
+                            !HiddenWindowPlacement::is_hidden(parking, *frame, all_screens)
                         })
                     });
                 }
@@ -2939,31 +3046,60 @@ impl LayoutEngine {
             }
         }
 
-        let hidden_windows = self.workspaces.windows_in_inactive_workspaces(window_store, space);
-        for wid in hidden_windows {
-            let original_frame = get_window_frame(wid);
+        let mut tile_sizes = HashMap::default();
+        if !self.retile_workspaces.is_empty() {
+            self.retile_workspaces.retain(|id| self.workspaces.workspaces.contains_key(*id));
+            for (id, workspace) in self.workspaces.workspaces.iter() {
+                if workspace.space == space
+                    && self.retile_workspaces.remove(&id)
+                    && window_store.workspace_window_count(id) != 0
+                    && !matches!(workspace.layout_system, LayoutSystemKind::Floating(_))
+                {
+                    tile_sizes.extend(
+                        self.calculate_workspace_layout(space, id, screen, gaps, stack_line)
+                            .into_iter()
+                            .filter(|(wid, _)| window_store.workspace_for_window(*wid) == Some(id))
+                            .map(|(wid, frame)| (wid, frame.size)),
+                    );
+                }
+            }
+        }
 
-            if self.floating.is_floating(wid)
-                && let Some(workspace_id) =
-                    self.workspaces().workspace_for_window(window_store, space, wid)
-                && self.floating_positions.get(workspace_id, wid).is_none()
+        for wid in self.workspaces.windows_in_inactive_workspaces(window_store, space) {
+            let original_frame = get_window_frame(wid);
+            let floating = self.floating.is_floating(wid);
+            if floating
+                && let Some(id) = window_store.workspace_for_window(wid)
+                && self.floating_positions.get(id, wid).is_none()
             {
                 let candidate = original_frame.or_else(|| positions.get(&wid).copied());
-                self.floating_positions.store_if_absent(
-                    workspace_id,
-                    wid,
-                    floating_frame(wid, candidate),
-                );
+                self.floating_positions.store_if_absent(id, wid, floating_frame(wid, candidate));
             }
 
-            let reference_frame = original_frame
+            if window_store.is_temporarily_unavailable(wid) {
+                continue;
+            }
+            let reference = original_frame
                 .unwrap_or_else(|| CGRect::new(screen.origin, CGSize::new(500.0, 500.0)));
-            let hidden_rect = HiddenWindowPlacement::calculate(
-                screen,
-                reference_frame,
-                HideCorner::BottomRight,
-                all_screens,
-            );
+            let resized = if let Some(&size) = tile_sizes.get(&wid)
+                && size != reference.size
+                && !floating
+                && window_store.can_place_window(wid)
+                && window_store.window(wid).is_some_and(|w| w.info.is_resizable)
+            {
+                HiddenWindowPlacement::calculate_resized(parking, reference, size, all_screens)
+            } else {
+                None
+            };
+            let (hidden_rect, location) = resized.unwrap_or_else(|| {
+                HiddenWindowPlacement::calculate(
+                    parking,
+                    reference,
+                    HideCorner::BottomRight,
+                    all_screens,
+                )
+            });
+            parked(wid, location, hidden_rect);
             positions.insert(wid, hidden_rect);
         }
 
@@ -3051,6 +3187,20 @@ impl LayoutEngine {
         gaps: &crate::common::config::GapSettings,
         stack_line: crate::common::config::StackLineReserve,
     ) -> Vec<(WindowId, CGRect)> {
+        self.workspace_frames(window_store, space, workspace_id, screen, gaps, stack_line)
+            .into_iter()
+            .collect()
+    }
+
+    pub(crate) fn workspace_frames(
+        &self,
+        window_store: &WindowStore,
+        space: SpaceId,
+        workspace_id: VirtualWorkspaceId,
+        screen: CGRect,
+        gaps: &crate::common::config::GapSettings,
+        stack_line: crate::common::config::StackLineReserve,
+    ) -> HashMap<WindowId, CGRect> {
         let mut positions: HashMap<_, _> = self
             .calculate_workspace_layout(space, workspace_id, screen, gaps, stack_line)
             .into_iter()
@@ -3065,7 +3215,7 @@ impl LayoutEngine {
             }
         }
 
-        positions.into_iter().collect()
+        positions
     }
 
     pub(crate) fn selected_window(&mut self, space: SpaceId) -> Option<WindowId> {
@@ -3079,6 +3229,7 @@ impl LayoutEngine {
         context: impl Into<crate::model::virtual_workspace::WorkspaceContext<'a>>,
         command: &LayoutCommand,
     ) -> EventResponse {
+        self.insertion_cursor = None;
         let context = context.into();
         let space = context.space;
         match command {
@@ -3323,6 +3474,8 @@ impl LayoutEngine {
 
     pub fn workspaces_mut(&mut self) -> &mut WorkspaceStore { &mut self.workspaces }
 
+    pub(crate) fn app_rules(&self) -> &AppRuleEngine { &self.app_rules }
+
     pub(crate) fn assign_window_with_app_info<'a>(
         &mut self,
         window_store: &mut WindowStore,
@@ -3334,6 +3487,7 @@ impl LayoutEngine {
         let mut decision = {
             let window = window_store.window(window_id).map(|window| &window.info);
             let context = WindowRuleContext {
+                initial_size: window.map(|info| info.frame.size),
                 window_title: context
                     .window_title
                     .or_else(|| window.map(|info| info.title.as_str())),
@@ -3353,8 +3507,7 @@ impl LayoutEngine {
         };
         if window_store.is_claimed(window_id) {
             if let Some(window) = window_store.window_mut(window_id) {
-                window.manage_override =
-                    decision.as_ref().and_then(|rule| rule.management_override());
+                window.manage_override = decision.as_ref().and_then(|rule| rule.manage);
             }
             return Ok(None);
         }
@@ -3588,6 +3741,29 @@ impl LayoutEngine {
         self.sync_scrolling_widths_for_space(space);
     }
 
+    pub(crate) fn relocate_window_to_active_workspace(
+        &mut self,
+        windows: &mut WindowStore,
+        window: WindowId,
+        space: SpaceId,
+    ) -> Option<SpaceId> {
+        if !windows.can_move_assigned_window(window) {
+            return None;
+        }
+        let source = windows.workspace_for_window(window)?;
+        let source_space = self.workspaces.workspace_space(source)?;
+        let destination = self.workspaces.active_workspace(space)?;
+        (source != destination
+            && self.relocate_window_to_workspace(
+                windows,
+                source,
+                (space, destination),
+                window,
+                WindowRelocation::Workspace,
+            ))
+        .then_some(source_space)
+    }
+
     fn relocate_window_to_workspace(
         &mut self,
         windows: &mut WindowStore,
@@ -3639,6 +3815,11 @@ impl LayoutEngine {
         self.forget_native_layout_for_window_id(window);
         self.native_layouts.remove(&source);
         self.native_layouts.remove(&destination);
+        if self.workspaces[source].layout_system.window_participates(window)
+            && self.active_workspace_contains_window(self.workspaces[source].space, source, window)
+        {
+            self.retile_workspaces.insert(source);
+        }
         self.workspaces[source].layout_system.update(WindowChange::Remove(window));
         let project_as_floating = directional.is_none() && was_floating && !target_floating_layout;
         if directional.is_none() {
@@ -3647,6 +3828,9 @@ impl LayoutEngine {
                 self.floating.add_floating(window);
                 self.floating.add_active(space, window.pid, window);
                 if observed {
+                    if self.active_workspace_contains_window(space, destination, window) {
+                        self.retile_workspaces.insert(destination);
+                    }
                     self.workspaces[destination].layout_system.update(WindowChange::Remove(window));
                 }
             } else {
@@ -3659,6 +3843,9 @@ impl LayoutEngine {
         }
 
         if !project_as_floating {
+            if !suspended && target_layout.is_some() {
+                self.retile_workspaces.insert(destination);
+            }
             if (!was_floating || directional.is_some())
                 && matches!(
                     self.workspaces[destination].layout_system,
@@ -3835,6 +4022,42 @@ mod tests {
         LayoutMode, LayoutSettings, VirtualWorkspaceSettings, WorkspaceSelector,
     };
     use crate::layout_engine::systems::{Focus, WindowQuery};
+
+    #[test]
+    fn bsp_admissions_advance_insertion_while_native_focus_stays_put() {
+        let settings = LayoutSettings {
+            mode: LayoutMode::Bsp,
+            ..Default::default()
+        };
+        let mut engine = LayoutEngine::new(&VirtualWorkspaceSettings::default(), &settings);
+        let mut store = WindowStore::default();
+        let space = SpaceId::new(91);
+        let size = CGSize::new(1200.0, 800.0);
+        let screen = CGRect::new(CGPoint::ZERO, size);
+        let gaps = &settings.gaps;
+        let _ = engine.handle_event(&mut store, LayoutEvent::SpaceExposed(space, size));
+        let owner = engine.workspaces.active_workspace(space).unwrap();
+        let focused = WindowId::new(1, 1);
+        let mut focused_frame = None;
+        for index in 1..=4 {
+            let window = WindowId::new(1, index);
+            store.insert_window(window, live_window(size));
+            assert!(engine.workspaces.assign_window_to_workspace(&mut store, space, window, owner));
+            let _ = engine.handle_event(&mut store, LayoutEvent::WindowAdded(space, window));
+            // The OS keeps reporting the first window while the new ones appear.
+            let _ = engine.handle_event(&mut store, LayoutEvent::WindowFocused(space, focused));
+            if index > 1 {
+                let frame = engine
+                    .calculate_layout(space, screen, gaps, Default::default())
+                    .into_iter()
+                    .find(|(wid, _)| *wid == focused)
+                    .unwrap()
+                    .1;
+                assert_eq!(*focused_frame.get_or_insert(frame), frame);
+            }
+        }
+        assert_eq!(engine.focused_window(), Some(focused));
+    }
 
     #[test]
     fn simultaneous_suspensions_keep_workspace_owners_through_inactive_returns_and_mode_changes() {

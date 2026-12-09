@@ -118,12 +118,12 @@ pub(super) fn from_rift_modifiers(flags: crate::sys::hotkey::Modifiers) -> Modif
 }
 
 fn modifier_flags() -> [(Modifiers, crate::sys::hotkey::Modifiers); 4] {
-    use crate::sys::hotkey::Modifiers as M;
+    use crate::sys::hotkey::Modifiers as HotkeyModifiers;
     [
-        (Modifiers::Control, M::CONTROL),
-        (Modifiers::Option, M::ALT),
-        (Modifiers::Shift, M::SHIFT),
-        (Modifiers::Command, M::META),
+        (Modifiers::Control, HotkeyModifiers::CONTROL),
+        (Modifiers::Option, HotkeyModifiers::ALT),
+        (Modifiers::Shift, HotkeyModifiers::SHIFT),
+        (Modifiers::Command, HotkeyModifiers::META),
     ]
 }
 
@@ -1001,6 +1001,7 @@ impl Shortcuts {
             .contains('+')
             .then(|| self.model.upgrade().and_then(|model| model.source.borrow().hotkey(&query)))
             .flatten();
+        let terms: Vec<_> = query.split_whitespace().collect();
         let rows = self.rows.borrow();
         let mut any = false;
         let mut items = Vec::new();
@@ -1012,7 +1013,7 @@ impl Shortcuts {
                 let visible = included
                     && match &hotkey {
                         Some(hotkey) => row.hotkeys.iter().any(|other| other.overlaps(hotkey)),
-                        None => query.split_whitespace().all(|word| row.text.contains(word)),
+                        None => terms.iter().all(|word| row.text.contains(word)),
                     };
                 if visible {
                     if empty {

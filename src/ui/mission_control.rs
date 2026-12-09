@@ -3,18 +3,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use cgs::compositor::preview::{DesktopSurfaceFrame, PreviewLayer, WarmPreviewSize};
 use cgs::compositor::{CgsWindow, LayerTransaction, WindowSurface, release_layer_tree};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, DeclaredClass, define_class};
 use objc2_app_kit::{
-    NSColor, NSCursor, NSFont, NSImage, NSRunningApplication, NSScreen, NSWorkspace,
+    NSApplication, NSColor, NSCursor, NSFont, NSImage, NSRunningApplication, NSScreen, NSWorkspace,
 };
 use objc2_core_foundation::{
     CFRetained, CFString, CFType, CGAffineTransform, CGPoint, CGRect, CGSize,
 };
 use objc2_core_graphics::{
-    CGColor, CGDisplayBounds, CGImage, CGPath, CGPreflightScreenCaptureAccess,
+    CGColor, CGDisplayBounds, CGImage, CGPath, CGPreflightScreenCaptureAccess, CGWindowLevelForKey,
+    CGWindowLevelKey,
 };
 use objc2_foundation::{MainThreadMarker, NSNumber, NSObject, NSObjectProtocol, NSString, NSValue};
 use objc2_quartz_core::{
@@ -27,6 +29,7 @@ use crate::actor::mission_control::{Event, Input, Sender};
 use crate::actor::reactor::{OverviewDrop, OverviewTarget, ReactorHandle};
 use crate::common::config::MissionControlSettings;
 use crate::model::server::{RuntimeDisplayData, RuntimeWindowData, RuntimeWorkspaceData};
+use crate::sys::geometry::IsWithin;
 use crate::sys::screen::{NSScreenExt, ScreenInfo};
 use crate::sys::window_server::WindowServerId;
 
@@ -37,6 +40,7 @@ pub(crate) use grid::{open_whole, set_settings as set_grid_settings};
 const MIN_ZOOM: f64 = 0.08;
 const MAX_ZOOM: f64 = 2.0;
 const OVERVIEW_ZOOM: f64 = 0.34;
+const OFFSCREEN_PREVIEW_ZOOM: f64 = 0.20;
 const EXIT_MOTION: f64 = 0.28;
 const HANDOFF_RECOVERY: f64 = 1.5;
 // Just a few refresh intervals: soften texture/chrome differences without a
@@ -216,6 +220,48 @@ pub(crate) enum OverviewAction {
         workspace: crate::model::VirtualWorkspaceId,
         selection: Selection,
     },
+}
+
+fn exit_transform(from: CGRect, to: CGRect) -> CATransform3D {
+    CATransform3D::new_affine_transform(CGAffineTransform {
+        a: to.size.width / from.size.width.max(1.),
+        b: 0.,
+        c: 0.,
+        d: to.size.height / from.size.height.max(1.),
+        tx: to.mid().x - from.mid().x,
+        ty: to.mid().y - from.mid().y,
+    })
+}
+
+fn exit_origin_matches(planned: CGRect, native: CGRect) -> bool {
+    (native.origin.x - planned.origin.x).abs() <= 1.
+        && (native.origin.y - planned.origin.y).abs() <= 1.
+        && native.size.width > 0.
+        && native.size.height > 0.
+}
+
+fn align_exit_preview(
+    preview: &CALayer,
+    world: CGRect,
+    planned: CGRect,
+    native: CGRect,
+    revealing: bool,
+) -> bool {
+    // An app can clamp or change its size after the reactor requests placement.
+    // Keep the cover up until the window reaches its destination origin.
+    if !exit_origin_matches(planned, native) {
+        return false;
+    }
+    if preview.frame().is_within(1., native) {
+        return true;
+    }
+    if revealing {
+        return false;
+    }
+    let _tx = LayerTransaction::disabled();
+    preview.removeAnimationForKey(&NSString::from_str("exit"));
+    preview.setTransform(exit_transform(world, native));
+    preview.frame().is_within(1., native)
 }
 
 fn color(r: f64, g: f64, b: f64, a: f64) -> CFRetained<CGColor> {
@@ -589,6 +635,7 @@ impl WorkspaceRegion {
 struct DisplayOverview {
     info: ScreenInfo,
     bounds: CGRect,
+    safe_top: f64,
     scale: f64,
     home_anchor: CGPoint,
     workspace_height: f64,
@@ -599,7 +646,7 @@ struct DisplayOverview {
     camera: Camera,
     home: Camera,
     motion: Option<Motion>,
-    background: Retained<CALayer>,
+    background: PreviewLayer,
     root: Retained<CALayer>,
     pictures: Retained<CALayer>,
     focus_ring: Retained<CALayer>,
@@ -631,43 +678,41 @@ impl DisplayOverview {
         info: ScreenInfo,
         workspaces: Vec<RuntimeWorkspaceData>,
         mtm: MainThreadMarker,
-        wallpaper: Option<&CGImage>,
+        wallpaper: Option<&DesktopSurfaceFrame>,
         look: GridLook,
         bar: Vec<BarGroup>,
     ) -> Option<Self> {
         let screen =
             NSScreen::screens(mtm).iter().find(|s| s.get_number().ok() == Some(info.id))?;
-        let full = CGDisplayBounds(info.id.as_u32());
-        let inset = (screen.frame().max().y - screen.visibleFrame().max().y).max(0.);
-        let bounds = rect(
-            full.origin.x,
-            full.origin.y + inset,
-            full.size.width,
-            full.size.height - inset,
-        );
+        let bounds = CGDisplayBounds(info.id.as_u32());
+        let safe_top = screen.safeAreaInsets().top;
         let scale = screen.backingScaleFactor();
         let root = layer(CGRect::new(CGPoint::ZERO, bounds.size), scale);
         root.setGeometryFlipped(true);
         root.setMasksToBounds(true);
-        let background = layer(rect(0., -inset, full.size.width, full.size.height), scale);
+        let mut background = PreviewLayer::with_layer(layer(root.bounds(), scale));
         if let Some(image) = wallpaper {
-            set_desktop_snapshot(&background, image);
+            set_desktop_snapshot(&mut background, image);
         } else if let Some(url) = NSWorkspace::sharedWorkspace().desktopImageURLForScreen(&screen)
             && let Some(image) = NSImage::initWithContentsOfURL(NSImage::alloc(), &url)
             && let Some(image) = unsafe {
                 image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None)
             }
         {
-            image_contents(&background, &image);
+            image_contents(background.layer(), &image);
             unsafe {
-                background.setContentsGravity(objc2_quartz_core::kCAGravityResizeAspectFill);
+                background
+                    .layer()
+                    .setContentsGravity(objc2_quartz_core::kCAGravityResizeAspectFill);
             }
         } else {
             // No usable image file; retain a neutral background if snapshot capture also fails.
-            background.setBackgroundColor(Some(&NSColor::windowBackgroundColor().CGColor()));
+            background
+                .layer()
+                .setBackgroundColor(Some(&NSColor::windowBackgroundColor().CGColor()));
         }
-        background.setOpacity(0.);
-        root.addSublayer(&background);
+        background.layer().setOpacity(0.);
+        root.addSublayer(background.layer());
         let pictures = layer(CGRect::ZERO, scale);
         pictures.setZPosition(0.5);
         pictures.setAnchorPoint(CGPoint::ZERO);
@@ -680,7 +725,10 @@ impl DisplayOverview {
         pictures.addSublayer(&focus_ring);
         let window = CgsWindow::new_compositor(bounds, 0.).ok()?;
         window.set_resolution(scale).ok()?;
-        window.set_level(19).ok()?;
+        // Cover both the menu bar and its status items while the overview is visible.
+        window
+            .set_level(CGWindowLevelForKey(CGWindowLevelKey::StatusWindowLevelKey) + 1)
+            .ok()?;
         window.disable_shadow();
         let surface = WindowSurface::new_scaled(window.id(), root.bounds(), &root, scale).ok()?;
         let controls = pill(rect(18., bounds.size.height - 138., 270., 35.), scale, 17.5);
@@ -743,6 +791,7 @@ impl DisplayOverview {
         let mut d = Self {
             info,
             bounds,
+            safe_top,
             scale,
             home_anchor,
             workspace_height,
@@ -1080,7 +1129,8 @@ impl DisplayOverview {
                 CGSize::new(self.info.frame.size.width, self.workspace_height),
             ));
             let group = camera.frame(bounds);
-            let visible = intersects(group, viewport) && group.max().y >= 44. * factor;
+            let visible =
+                intersects(group, viewport) && group.max().y >= self.safe_top + 44. * factor;
             let was_visible = !region.label.isHidden() && region.label.opacity() > 0.;
             let hidden = self.grid.shape.is_some()
                 || (!visible
@@ -1092,7 +1142,7 @@ impl DisplayOverview {
                 let width = region.label.bounds().size.width * factor;
                 let x =
                     group.origin.x.max(12.).min((self.bounds.size.width - width - 12.).max(12.));
-                let y = (group.origin.y - 38. * factor).max(12.);
+                let y = (group.origin.y - 38. * factor).max(self.safe_top + 12.);
                 let position = CGPoint::new(x, y);
                 if submitting || !was_visible || self.motion.is_none() {
                     place_workspace_label(
@@ -1327,6 +1377,55 @@ impl DisplayOverview {
             .map(|(index, _)| index)
     }
 
+    fn warm_preview_sizes(&self, camera: Camera) -> impl Iterator<Item = WarmPreviewSize> + '_ {
+        let desktop = self.desktop_camera();
+        let viewport = self.bounds.size;
+        self.windows.iter().map(move |w| {
+            let start = desktop.frame(w.world);
+            let end = camera.frame(w.world);
+            // CA interpolates the projected edges. Intersect the four intervals
+            // in which a window overlaps the viewport to find its peak on-screen size.
+            let edges = |frame: CGRect| {
+                [
+                    frame.max().x,
+                    frame.max().y,
+                    viewport.width - frame.min().x,
+                    viewport.height - frame.min().y,
+                ]
+            };
+            let mut first: f64 = 0.;
+            let mut last: f64 = 1.;
+            for (a, b) in edges(start).into_iter().zip(edges(end)) {
+                if a <= 0. && b <= 0. {
+                    first = 2.;
+                    break;
+                }
+                if a < 0. {
+                    first = first.max(a / (a - b));
+                } else if b < 0. {
+                    last = last.min(a / (a - b));
+                }
+            }
+            let scale = if first <= last {
+                let progress = if camera.zoom >= desktop.zoom {
+                    last
+                } else {
+                    first
+                };
+                self.scale * (desktop.zoom + (camera.zoom - desktop.zoom) * progress).min(1.)
+            } else {
+                // Keep parked cards that stay offscreen at point resolution.
+                self.scale.min(1.) * camera.zoom.min(OFFSCREEN_PREVIEW_ZOOM)
+            };
+            WarmPreviewSize {
+                window_id: w.data.info.sys_id.unwrap().as_u32(),
+                process_id: w.data.id.pid,
+                width: (w.world.size.width * scale).ceil().max(1.) as usize,
+                height: (w.world.size.height * scale).ceil().max(1.) as usize,
+            }
+        })
+    }
+
     fn update_sources(&mut self, selected: Option<WindowId>, immediate: bool) {
         self.update_sources_at(selected, immediate, self.camera);
     }
@@ -1368,7 +1467,7 @@ impl DisplayOverview {
                 .as_ref()
                 .filter(|m| intersects(m.to.frame(w.world), viewport))
                 .map_or(camera.zoom, |m| m.to.zoom.max(camera.zoom));
-            let zoom = zoom.min(if visible { 1. } else { 0.20 });
+            let zoom = zoom.min(if visible { 1. } else { OFFSCREEN_PREVIEW_ZOOM });
             let width = (w.world.size.width * zoom * self.scale).ceil().max(1.) as usize;
             let height = (w.world.size.height * zoom * self.scale).ceil().max(1.) as usize;
             let pixels = if self.grid.look.full {
@@ -1423,35 +1522,73 @@ impl DisplayOverview {
     }
 }
 
-fn set_desktop_snapshot(background: &CALayer, image: &CGImage) {
+fn set_desktop_snapshot(background: &mut PreviewLayer, frame: &DesktopSurfaceFrame) {
     // A capture already contains the wallpaper sized and cropped for this display.
     unsafe {
-        background.setContentsGravity(objc2_quartz_core::kCAGravityResize);
+        background.layer().setContentsGravity(objc2_quartz_core::kCAGravityResize);
     }
-    image_contents(background, image);
+    background.set_desktop_frame(frame);
 }
 
 // Keep one capture per connected display and mode across overview sessions.
 #[derive(Default)]
-pub(crate) struct DesktopBackgrounds(Vec<DesktopBackground>);
+pub(crate) struct DesktopBackgrounds {
+    entries: Vec<DesktopBackground>,
+    displays: Vec<(u32, CGSize, f64, Option<crate::sys::screen::SpaceId>)>,
+    appearance: Option<Retained<NSString>>,
+    generation: u64,
+}
 
 struct DesktopBackground {
     display_id: u32,
     size: CGSize,
     scale: f64,
-    picture: Option<std::path::PathBuf>,
+    wallpaper: Option<Retained<objc2_foundation::NSURL>>,
+    generation: u64,
     /// When the capture held, or the one on its way, was asked for.
     taken: std::time::SystemTime,
     failed: Option<Instant>,
     snapshot: Option<cgs::compositor::preview::DesktopSnapshot>,
-    image: Option<Retained<CGImage>>,
+    image: Option<DesktopSurfaceFrame>,
+}
+
+fn wallpaper_path(url: Option<&objc2_foundation::NSURL>) -> Option<std::path::PathBuf> {
+    url?.path().map(|path| std::path::PathBuf::from(path.to_string()))
 }
 
 impl DesktopBackgrounds {
+    fn sync_appearance(&mut self, appearance: Retained<NSString>) {
+        if self.appearance.as_ref() != Some(&appearance) {
+            // Dynamic wallpapers can change their rendered image without changing URL.
+            // Drop pending captures too; their completion belongs to the old appearance.
+            self.entries.clear();
+            self.appearance = Some(appearance);
+        }
+    }
+
+    pub(crate) fn displays_changed(&mut self, screens: &[ScreenInfo]) -> bool {
+        let displays: Vec<_> = screens
+            .iter()
+            .map(|s| (s.id.as_u32(), s.frame.size, s.backing_scale, s.space))
+            .collect();
+        let changed = self.displays != displays;
+        if changed {
+            self.entries.retain(|entry| {
+                let previous = self.displays.iter().find(|t| t.0 == entry.display_id);
+                let current = displays.iter().find(|t| t.0 == entry.display_id);
+                current.is_some_and(|new| previous.is_none_or(|old| old == new))
+            });
+            self.displays = displays;
+        }
+        changed
+    }
+
     /// `aged` also captures again what is only old; not while the Overview opens,
     /// when the previews need the capture budget.
     pub(crate) fn sync(&mut self, mtm: MainThreadMarker, wake: &Sender, aged: bool) {
+        self.sync_appearance(NSApplication::sharedApplication(mtm).effectiveAppearance().name());
         if !CGPreflightScreenCaptureAccess() {
+            self.entries.clear();
             return;
         }
         let workspace = NSWorkspace::sharedWorkspace();
@@ -1459,34 +1596,31 @@ impl DesktopBackgrounds {
             .iter()
             .filter_map(|screen| {
                 let display = screen.get_number().ok()?.as_u32();
-                let picture = workspace
-                    .desktopImageURLForScreen(&screen)
-                    .and_then(|url| url.path())
-                    .map(|path| std::path::PathBuf::from(path.to_string()));
                 Some((
                     display,
                     CGDisplayBounds(display).size,
                     screen.backingScaleFactor(),
-                    picture,
+                    workspace.desktopImageURLForScreen(&screen),
                 ))
             })
             .collect();
-        self.0.retain(|entry| {
+        self.entries.retain(|entry| {
             // Of another wallpaper, the picture itself is nearer until captured;
             // when there is no such file any more, the old image is.
-            screens.iter().any(|(id, size, scale, picture)| {
+            screens.iter().any(|(id, size, scale, wallpaper)| {
                 (*id, *size, *scale) == (entry.display_id, entry.size, entry.scale)
-                    && (*picture == entry.picture
-                        || !picture.as_ref().is_some_and(|picture| picture.exists()))
+                    && (wallpaper == &entry.wallpaper
+                        || !wallpaper_path(wallpaper.as_deref()).is_some_and(|p| p.exists()))
             }) && (entry.image.is_some() || entry.snapshot.is_some())
         });
-        for (display_id, size, scale, picture) in screens {
+        for (display_id, size, scale, wallpaper) in screens {
             let now = std::time::SystemTime::now();
-            let held = self.0.iter().position(|entry| entry.display_id == display_id);
+            let held = self.entries.iter().position(|entry| entry.display_id == display_id);
             if held.is_some_and(|i| {
-                let entry = &self.0[i];
-                let changed = super::wallpaper::changed_at(picture.as_deref());
-                entry.picture == picture
+                let entry = &self.entries[i];
+                let changed =
+                    super::wallpaper::changed_at(wallpaper_path(wallpaper.as_deref()).as_deref());
+                entry.wallpaper == wallpaper
                     && (entry.snapshot.is_some()
                         && !super::wallpaper::outdated(entry.taken, changed, now)
                         || entry.failed.is_some_and(|at| at.elapsed().as_secs() < 5)
@@ -1499,21 +1633,26 @@ impl DesktopBackgrounds {
                 continue;
             }
             let wake = wake.clone();
-            match cgs::compositor::preview::DesktopSnapshot::new(display_id, scale, move || {
-                wake.send(Event::DesktopBackgroundReady(display_id));
+            self.generation += 1;
+            let generation = self.generation;
+            // Capture half a pixel per point for the dimmed overview background.
+            match cgs::compositor::preview::DesktopSnapshot::new(display_id, 0.5, move || {
+                wake.send(Event::DesktopBackgroundReady(display_id, generation));
             }) {
                 // The old image shows until the new one is there.
                 Ok(snapshot) if held.is_some() => {
-                    let entry = &mut self.0[held.unwrap()];
-                    entry.picture = picture;
+                    let entry = &mut self.entries[held.unwrap()];
+                    entry.wallpaper = wallpaper;
+                    entry.generation = generation;
                     entry.taken = now;
                     entry.snapshot = Some(snapshot);
                 }
-                Ok(snapshot) => self.0.push(DesktopBackground {
+                Ok(snapshot) => self.entries.push(DesktopBackground {
                     display_id,
                     size,
                     scale,
-                    picture,
+                    wallpaper,
+                    generation,
                     taken: now,
                     failed: None,
                     snapshot: Some(snapshot),
@@ -1526,10 +1665,19 @@ impl DesktopBackgrounds {
         }
     }
 
-    pub(crate) fn image(&mut self, display_id: u32) -> Option<&CGImage> {
-        let entry = self.0.iter_mut().find(|entry| entry.display_id == display_id)?;
+    pub(crate) fn ready(
+        &mut self,
+        display_id: u32,
+        generation: u64,
+    ) -> Option<&DesktopSurfaceFrame> {
+        let entry = self.entries.iter().find(|entry| entry.display_id == display_id)?;
+        (entry.generation == generation).then(|| self.image(display_id)).flatten()
+    }
+
+    pub(crate) fn image(&mut self, display_id: u32) -> Option<&DesktopSurfaceFrame> {
+        let entry = self.entries.iter_mut().find(|entry| entry.display_id == display_id)?;
         if let Some(pending) = &entry.snapshot {
-            match pending.take_image() {
+            match pending.take_frame() {
                 Ok(Some(captured)) => {
                     entry.image = Some(captured);
                     entry.failed = None;
@@ -1545,7 +1693,7 @@ impl DesktopBackgrounds {
                 Ok(None) => {}
             }
         }
-        entry.image.as_deref()
+        entry.image.as_ref()
     }
 }
 
@@ -1570,6 +1718,18 @@ pub(crate) struct PreviewCache {
     )>,
 }
 impl PreviewCache {
+    pub(crate) fn retain_displays(&mut self, screens: &[ScreenInfo]) {
+        self.captures.retain(|(cached, _, _, _, _)| {
+            screens.iter().any(|screen| {
+                screen.id == cached.id
+                    && screen.display_uuid == cached.display_uuid
+                    && screen.space == cached.space
+                    && screen.backing_scale == cached.backing_scale
+                    && screen.frame == cached.frame
+            })
+        });
+    }
+
     fn take(
         &mut self,
         d: &mut DisplayOverview,
@@ -1715,7 +1875,7 @@ fn start_display(
     }
     if d.captures.is_none() {
         d.camera = d.home;
-        d.background.setOpacity(1.);
+        d.background.layer().setOpacity(1.);
         d.apply_camera(1.);
     }
 }
@@ -1747,6 +1907,7 @@ enum Phase {
         window: Option<WindowId>,
         start: Instant,
         target_ready: bool,
+        focus_ready: bool,
     },
 }
 
@@ -1771,6 +1932,7 @@ pub struct OverviewSession {
     reveal: Option<Instant>,
     show_empty: bool,
     hide_toolbar: bool,
+    prevent_wrapping: bool,
     shared: bool,
     duration: f64,
     fade_duration: f64,
@@ -1857,6 +2019,7 @@ impl OverviewSession {
             grid_look: GridLook::new(),
             rift_focus_at: None,
             hide_toolbar: settings.hide_toolbar,
+            prevent_wrapping: settings.prevent_wrapping,
             shared,
             duration: settings.fade_duration_ms.max(1.) / 1000.,
             fade_duration: if settings.fade_enabled {
@@ -1871,10 +2034,10 @@ impl OverviewSession {
         self.displays.iter().map(|d| d.bounds).collect()
     }
 
-    pub(crate) fn set_desktop_background(&self, display: u32, image: &CGImage) {
-        if let Some(d) = self.displays.iter().find(|d| d.info.id.as_u32() == display) {
+    pub(crate) fn set_desktop_background(&mut self, display: u32, frame: &DesktopSurfaceFrame) {
+        if let Some(d) = self.displays.iter_mut().find(|d| d.info.id.as_u32() == display) {
             let _tx = LayerTransaction::disabled().flush_on_commit();
-            set_desktop_snapshot(&d.background, image);
+            set_desktop_snapshot(&mut d.background, frame);
         }
     }
 
@@ -1909,7 +2072,7 @@ impl OverviewSession {
         if self.displays.iter().all(|d| d.captures.is_none() || d.windows.is_empty()) {
             self.phase = Phase::Overview;
             for d in &mut self.displays {
-                d.background.setOpacity(1.);
+                d.background.layer().setOpacity(1.);
                 d.apply_camera(1.);
             }
         }
@@ -1931,12 +2094,12 @@ impl OverviewSession {
         for d in &mut self.displays {
             if let Some(mut m) = d.captures.take() {
                 tracing::debug!(display = %d.info.display_uuid, stats = ?m.stats(), "Spatial overview closed");
-                m.clear();
                 let camera = if matches!(self.phase, Phase::Overview) {
                     d.motion.as_ref().map_or(d.camera, |m| m.to)
                 } else {
                     d.home
                 };
+                m.park(d.warm_preview_sizes(camera));
                 let state = ViewState {
                     camera,
                     anchor: d.home_anchor,
@@ -2098,7 +2261,7 @@ impl OverviewSession {
                     d.update_sources_at(d.selection.window, true, d.home);
                 }
                 d.camera = d.home;
-                d.background.setOpacity(1.);
+                d.background.layer().setOpacity(1.);
                 d.apply_camera(1.);
                 self.displays.push(d);
             }
@@ -2296,6 +2459,7 @@ impl OverviewSession {
         if !self.needs_handoff() {
             return action.or(Some(OverviewAction::Dismiss));
         }
+        let dismiss = dismiss || action.is_none();
         self.reveal = None;
         self.pressed = None;
         let window = if dismiss { None } else { self.selection.window };
@@ -2312,6 +2476,7 @@ impl OverviewSession {
             window,
             start: now,
             target_ready: dismiss,
+            focus_ready: dismiss,
         };
         // Existing layout geometry gives immediate feedback. The reactor still
         // owns the destination and native reveal; its reply retargets from the
@@ -2330,7 +2495,7 @@ impl OverviewSession {
     }
 
     pub(crate) fn activation_target(&mut self, prepared: OverviewTarget) {
-        if !matches!(self.phase, Phase::Exiting { window, start, target_ready: false }
+        if !matches!(self.phase, Phase::Exiting { window, start, target_ready: false, .. }
             if window == prepared.window && start == prepared.stamp)
         {
             return;
@@ -2403,14 +2568,7 @@ impl OverviewSession {
             let Some(w) = d.windows.iter_mut().find(|w| w.data.id == id) else {
                 continue;
             };
-            let transform = CATransform3D::new_affine_transform(CGAffineTransform {
-                a: to.size.width / from.size.width.max(1.),
-                b: 0.,
-                c: 0.,
-                d: to.size.height / from.size.height.max(1.),
-                tx: to.mid().x - from.mid().x,
-                ty: to.mid().y - from.mid().y,
-            });
+            let transform = exit_transform(from, to);
             let values = unsafe {
                 [
                     NSValue::valueWithCATransform3D(w.shadow.transform()),
@@ -2505,7 +2663,7 @@ impl OverviewSession {
             d.sample(now);
             d.motion = None;
             d.applied = None;
-            d.background.setOpacity(1.);
+            d.background.layer().setOpacity(1.);
             for w in &mut d.windows {
                 if let Some(presentation) = unsafe { w.shadow.presentationLayer() } {
                     w.world = presentation.frame();
@@ -3049,10 +3207,19 @@ impl OverviewSession {
                     _ => -1,
                 };
                 let count = windows.len() as i64;
-                let next = match current {
-                    Some(index) => (index as i64 + steps % count).rem_euclid(count),
-                    None => (steps - steps.signum()).rem_euclid(count),
+                let stop_at_edge = self.prevent_wrapping && !matches!(input, Input::Cycle(_));
+                let next = if stop_at_edge {
+                    let start = current.map_or(if steps < 0 { count } else { -1 }, |i| i as i64);
+                    start.saturating_add(steps).clamp(0, count - 1)
+                } else {
+                    match current {
+                        Some(index) => (index as i64 + steps % count).rem_euclid(count),
+                        None => (steps - steps.signum()).rem_euclid(count),
+                    }
                 } as usize;
+                if stop_at_edge && current == Some(next) {
+                    return None;
+                }
                 self.select(windows[next]);
             }
             _ => {}
@@ -3336,7 +3503,7 @@ impl OverviewSession {
                 let view = CGRect::new(CGPoint::ZERO, d.bounds.size);
                 let mut shown =
                     d.windows.iter().filter(|w| intersects(d.camera.frame(w.world), view));
-                // An empty workspace on screen has nothing to wait for.
+                // No window on screen: nothing to wait for.
                 d.captures.is_none()
                     || shown.clone().next().is_none()
                     || shown.any(|w| w.preview.has_frame())
@@ -3355,7 +3522,7 @@ impl OverviewSession {
                     let motion = d.motion.as_mut().unwrap();
                     motion.start = now;
                     motion.curve = MotionCurve::Enter;
-                    d.background.setOpacity(1.);
+                    d.background.layer().setOpacity(1.);
                 }
             }
         }
@@ -3544,21 +3711,45 @@ impl OverviewSession {
         // close and refresh from the reactor so another selection can succeed.
         if start.elapsed().as_secs_f64() >= HANDOFF_RECOVERY {
             tracing::warn!("Overview handoff did not converge; restoring interactive overview");
-            self.interrupt();
-            let _tx = LayerTransaction::disabled().flush_on_commit();
-            for d in &mut self.displays {
-                d.animate(d.home, self.duration);
-                d.apply_camera(1.);
+            self.recover_handoff();
+        }
+        false
+    }
+
+    pub(crate) fn focus_outcome(&mut self, stamp: Instant, focused: bool) -> bool {
+        if let Phase::Exiting { start, focus_ready, .. } = &mut self.phase
+            && *start == stamp
+        {
+            if focused {
+                *focus_ready = true;
+                return true;
+            } else {
+                self.recover_handoff();
             }
         }
         false
     }
 
+    fn recover_handoff(&mut self) {
+        self.interrupt();
+        let _tx = LayerTransaction::disabled().flush_on_commit();
+        for d in &mut self.displays {
+            d.animate(d.home, self.duration);
+            d.apply_camera(1.);
+        }
+    }
+
     fn native_handoff_ready(&self) -> bool {
-        let Phase::Exiting { window, target_ready, .. } = self.phase else {
+        let Phase::Exiting {
+            window,
+            target_ready,
+            focus_ready,
+            ..
+        } = self.phase
+        else {
             return false;
         };
-        if !target_ready || self.displays.iter().any(|d| d.motion.is_some()) {
+        if !target_ready || !focus_ready || self.displays.iter().any(|d| d.motion.is_some()) {
             return false;
         }
         let d = &self.displays[self.active];
@@ -3594,18 +3785,17 @@ impl OverviewSession {
             }
             // A focused window alone is insufficient: its neighbours may still be
             // moving out of parking positions on other app threads.
+            let workspace = d.workspaces.iter().find(|ws| ws.workspace_id == exit.target.workspace);
+            let local = workspace
+                .is_some_and(|ws| ws.display_uuid.as_deref() == Some(&d.info.display_uuid));
             for &(id, frame) in &exit.target.frames {
-                let visible = d
-                    .workspaces
-                    .iter()
-                    .find(|ws| ws.workspace_id == exit.target.workspace)
-                    .is_some_and(|ws| {
-                        !crate::model::hidden_window_placement::HiddenWindowPlacement::is_hidden(
-                            ws.display_frame,
-                            frame,
-                            &[],
-                        )
-                    });
+                let visible = workspace.is_some_and(|ws| {
+                    !crate::model::hidden_window_placement::HiddenWindowPlacement::is_hidden(
+                        ws.display_frame,
+                        frame,
+                        &[],
+                    )
+                });
                 if !visible {
                     continue;
                 }
@@ -3621,12 +3811,23 @@ impl OverviewSession {
                 if native.pid != id.pid {
                     continue;
                 }
-                if !is_ordered(sys_id)
-                    || (native.frame.origin.x - frame.origin.x).abs() > 1.
-                    || (native.frame.origin.y - frame.origin.y).abs() > 1.
-                    || (native.frame.size.width - frame.size.width).abs() > 1.
-                    || (native.frame.size.height - frame.size.height).abs() > 1.
-                {
+                if !is_ordered(sys_id) {
+                    return false;
+                }
+                if local {
+                    let in_world = |frame: CGRect| {
+                        CGRect::new(d.camera.unproject(d.local(frame.origin)), frame.size)
+                    };
+                    if !align_exit_preview(
+                        &w.shadow,
+                        w.world,
+                        in_world(frame),
+                        in_world(native.frame),
+                        self.reveal.is_some(),
+                    ) {
+                        return false;
+                    }
+                } else if !exit_origin_matches(frame, native.frame) {
                     return false;
                 }
             }
@@ -3688,6 +3889,82 @@ impl OverviewSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_handoff_aligns_an_app_adjusted_size_under_the_cover() {
+        let _tx = LayerTransaction::disabled();
+        let world = rect(100., 200., 640., 480.);
+        let planned = rect(420., 300., 800., 600.);
+        let resized = rect(420., 300., 900., 540.);
+        let preview = layer(world, 2.);
+        preview.setTransform(exit_transform(world, planned));
+
+        assert!(!align_exit_preview(&preview, world, planned, resized, true));
+        assert_eq!(preview.frame(), planned);
+        assert!(align_exit_preview(&preview, world, planned, resized, false));
+        assert_eq!(preview.frame(), resized);
+        assert!(align_exit_preview(&preview, world, planned, resized, true));
+        let still_parked = rect(420., 900., 900., 540.);
+        assert!(!align_exit_preview(
+            &preview,
+            world,
+            planned,
+            still_parked,
+            false
+        ));
+        assert_eq!(preview.frame(), resized);
+    }
+
+    fn cached_desktop_backgrounds(appearance: &str) -> DesktopBackgrounds {
+        DesktopBackgrounds {
+            appearance: Some(NSString::from_str(appearance)),
+            generation: 2,
+            entries: [1, 2]
+                .into_iter()
+                .map(|display_id| DesktopBackground {
+                    display_id,
+                    size: CGSize::new(1920., 1080.),
+                    scale: 1.,
+                    wallpaper: Some(objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(
+                        "/System/Library/Desktop Pictures/Wallpaper.heic",
+                    ))),
+                    generation: u64::from(display_id),
+                    taken: std::time::SystemTime::UNIX_EPOCH,
+                    failed: None,
+                    snapshot: None,
+                    image: None,
+                })
+                .collect(),
+            ..DesktopBackgrounds::default()
+        }
+    }
+
+    #[test]
+    fn desktop_background_appearance_change_invalidates_every_display() {
+        for (before, after) in [
+            ("NSAppearanceNameAqua", "NSAppearanceNameDarkAqua"),
+            ("NSAppearanceNameDarkAqua", "NSAppearanceNameAqua"),
+        ] {
+            let mut backgrounds = cached_desktop_backgrounds(before);
+            backgrounds.sync_appearance(NSString::from_str(after));
+            assert!(backgrounds.entries.is_empty(), "{before} -> {after}");
+            assert_eq!(backgrounds.appearance, Some(NSString::from_str(after)));
+            // A late capture from the previous appearance must not populate the new cache.
+            assert!(backgrounds.ready(1, 1).is_none());
+            assert_eq!(backgrounds.generation, 2);
+        }
+    }
+
+    #[test]
+    fn desktop_background_unchanged_appearance_keeps_cached_displays() {
+        for appearance in ["NSAppearanceNameAqua", "NSAppearanceNameDarkAqua"] {
+            let mut backgrounds = cached_desktop_backgrounds(appearance);
+            backgrounds.sync_appearance(NSString::from_str(appearance));
+            assert_eq!(backgrounds.entries.len(), 2);
+            assert_eq!(backgrounds.generation, 2);
+        }
+    }
+
     #[test]
     fn workspace_labels_enter_at_their_target_and_visible_labels_follow_motion() {
         let _tx = LayerTransaction::disabled();

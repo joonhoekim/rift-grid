@@ -63,7 +63,7 @@ impl Reactor {
         use dispatchr::time::Time;
 
         use crate::sys::dispatch::DispatchExt;
-        let Some(tx) = self.communication_manager.events_tx.clone() else { return };
+        let Some(tx) = self.channels.events_tx.clone() else { return };
         let Some(queue) = dispatchr::queue::global(QoS::UserInteractive) else { return };
         let when = Time::new_after(Time::NOW, i64::try_from(after.as_nanos()).unwrap_or(i64::MAX));
         queue.after_f_s(when, (tx, event), |(tx, event)| tx.send(event));
@@ -178,14 +178,14 @@ impl Reactor {
                 .layout_manager
                 .layout_engine
                 .workspaces()
-                .windows_in_active_workspace(&self.state.windows, space)
+                .windows_in_active_workspace(&self.windows, space)
             {
-                let Some(window) = self.state.windows.window(wid).filter(|w| w.is_admitted())
+                let Some(window) = self.windows.window(wid).filter(|w| w.is_admitted())
                 else {
                     continue;
                 };
                 let Some(wsid) =
-                    self.state.windows.record(wid).and_then(|record| record.window_server_id())
+                    self.windows.record(wid).and_then(|record| record.window_server_id())
                 else {
                     continue;
                 };

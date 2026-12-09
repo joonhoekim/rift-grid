@@ -164,7 +164,10 @@ fn app_rules_parse_placement_size_and_focus() {
 
     let rule = &settings.app_rules[0];
     assert_eq!(rule.position, Some(AppRulePosition { x: 0.4, y: 0.7 }));
-    assert_eq!(rule.size, Some(AppRuleSize { w: Some(640.0), h: Some(480.0) }));
+    assert_eq!(
+        rule.size.unwrap().resize(),
+        Some(AppRuleSize { w: Some(640.0), h: Some(480.0) })
+    );
     assert!(rule.focus);
     assert!(settings.validate().is_empty());
 
@@ -178,7 +181,7 @@ fn app_rules_parse_placement_size_and_focus() {
     )
     .unwrap();
     assert_eq!(
-        height_only.app_rules[0].size,
+        height_only.app_rules[0].size.unwrap().resize(),
         Some(AppRuleSize { w: None, h: Some(320.0) })
     );
     assert!(height_only.validate().is_empty());
@@ -193,9 +196,9 @@ fn app_rule_geometry_validation_rejects_invalid_values() {
         grid: None,
         floating: false,
         position: Some(AppRulePosition { x: -0.1, y: 1.1 }),
-        size: Some(AppRuleSize {
-            w: Some(0.0),
-            h: Some(f64::NAN),
+        size: Some(AppRuleDimensions {
+            w: Some(RuleDimension::Resize(0.0)),
+            h: Some(RuleDimension::Resize(f64::NAN)),
         }),
         focus: false,
         manage: Some(true),
@@ -211,6 +214,53 @@ fn app_rule_geometry_validation_rejects_invalid_values() {
     assert!(issues.iter().any(|issue| issue.contains("between 0 and 1")));
     assert!(issues.iter().any(|issue| issue.contains("only applies")));
     assert!(issues.iter().any(|issue| issue.contains("finite positive")));
+}
+
+#[test]
+fn app_rule_dimension_configuration_validates_and_round_trips() {
+    let mut settings: VirtualWorkspaceSettings = toml::from_str(
+        r#"
+        app_rules = [
+            { size = { w = " <= 50 ", h = 500 }, floating = true },
+            { size = { w = "<50", h = ">=20" }, manage = false },
+        ]
+    "#,
+    )
+    .unwrap();
+    let mut document = ConfigDocument::parse(
+        "[settings]\n# Keep this setting\nanimate = false\n[keys]\n[virtual_workspaces]\n",
+    )
+    .unwrap();
+    let rules = &settings.app_rules;
+    document
+        .update(|source| source.virtual_workspaces.app_rules.clone_from(rules))
+        .unwrap();
+    let saved = document.to_string();
+    assert!(saved.contains("# Keep this setting\nanimate = false"));
+    assert!(saved.contains("w = \"<=50\""));
+    assert_eq!(
+        Config::parse(&saved).unwrap().virtual_workspaces.app_rules,
+        settings.app_rules
+    );
+
+    settings
+        .app_rules
+        .push(toml::from_str("size = { w = '<=50.0', h = 300 }").unwrap());
+    assert!(
+        settings
+            .validate()
+            .iter()
+            .any(|issue| issue.contains("matches the same windows"))
+    );
+
+    for invalid in [
+        "50", "<", "!=30", "==9", "< -2", ">0", ">=NaN", "<1e400", ">20pt",
+    ] {
+        let error = toml::from_str::<AppWorkspaceRule>(&format!("size = {{ h = '{invalid}' }}"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("finite positive threshold"), "{error}");
+    }
 }
 
 #[test]
@@ -298,25 +348,21 @@ fn resize_command_config_supports_legacy_and_oriented_forms() {
 }
 
 #[test]
-fn menu_bar_binding_mode_label_defaults_on_and_can_be_disabled() {
-    let settings: MenuBarSettings = toml::from_str("").unwrap();
+fn menu_bar_indicators_have_distinct_defaults_and_persist_overrides() {
+    let (mut document, config) = ConfigDocument::load("[settings]\n[keys]\n").unwrap();
+    let settings = config.settings.ui.menu_bar;
     assert!(settings.show_binding_mode);
-    assert!(MenuBarSettings::default().show_binding_mode);
-    let settings: MenuBarSettings = toml::from_str("show_binding_mode = false").unwrap();
-    assert!(!settings.show_binding_mode);
-    let roundtrip: MenuBarSettings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
-    assert!(!roundtrip.show_binding_mode);
-}
-
-#[test]
-fn menu_bar_fullscreen_indicator_defaults_off_and_can_be_enabled() {
-    let settings: MenuBarSettings = toml::from_str("").unwrap();
     assert!(!settings.show_fullscreen_indicator);
-    assert!(!MenuBarSettings::default().show_fullscreen_indicator);
-    let settings: MenuBarSettings = toml::from_str("show_fullscreen_indicator = true").unwrap();
-    assert!(settings.show_fullscreen_indicator);
-    let roundtrip: MenuBarSettings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
-    assert!(roundtrip.show_fullscreen_indicator);
+
+    document
+        .update(|source| {
+            source.settings.ui.menu_bar.show_binding_mode = false;
+            source.settings.ui.menu_bar.show_fullscreen_indicator = true;
+        })
+        .unwrap();
+    let (_, config) = ConfigDocument::load(&document.to_string()).unwrap();
+    assert!(!config.settings.ui.menu_bar.show_binding_mode);
+    assert!(config.settings.ui.menu_bar.show_fullscreen_indicator);
 }
 
 #[test]
@@ -366,6 +412,7 @@ fn test_modifier_combinations_in_config() {
 fn mouse_settings_defaults_and_variants_parse() {
     let defaults: DragDropSettings = toml::from_str("").unwrap();
     assert_eq!(defaults, DragDropSettings::default());
+    assert_eq!(defaults.action2, MouseAction::Resize);
 
     let settings: DragDropSettings = toml::from_str(
         r#"
@@ -383,6 +430,11 @@ fn mouse_settings_defaults_and_variants_parse() {
     assert_eq!(settings.action1, MouseAction::None);
     assert_eq!(settings.action2, MouseAction::Move);
     assert_eq!(settings.drop_action, MouseDropAction::Stack);
+
+    let settings: DragDropSettings =
+        toml::from_str("action1 = \"resize\"\naction2 = \"none\"").unwrap();
+    assert_eq!(settings.action1, MouseAction::Resize);
+    assert_eq!(settings.action2, MouseAction::None);
 
     for (alias, expected) in [
         ("command", MouseModifier::Keys(Modifiers::META)),
@@ -620,9 +672,9 @@ fn overview_hotkey_release_setting_defaults_to_sticky_and_can_be_edited() {
 }
 
 #[test]
-fn default_document_is_the_canonical_template() {
-    let document =
-        ConfigDocument::from_source(ConfigDocument::default().source().unwrap()).unwrap();
+fn noop_config_edit_preserves_canonical_template() {
+    let mut document = ConfigDocument::default();
+    document.update(|_| {}).unwrap();
     assert_eq!(document.to_string(), include_str!("../../../rift.default.toml"));
 }
 
@@ -644,6 +696,9 @@ fn scalar_edit_preserves_all_other_source_bytes_and_rolls_back_invalid_edits() {
     let saved = document.to_string();
     assert!(document.update(|source| source.settings.animation_duration = -1.0).is_err());
     assert_eq!(document.to_string(), saved);
+    let invalid = saved.replace("animation_duration = 0.2", "animation_duration = -1.0");
+    let error = ConfigDocument::load(&invalid).err().expect("invalid timing must fail on load");
+    assert!(error.to_string().contains("animation_duration"));
 }
 
 #[test]

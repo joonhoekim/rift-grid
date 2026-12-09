@@ -20,7 +20,7 @@ impl Reactor {
             return;
         }
         let display = self.home_display();
-        match &self.communication_manager.wm_sender {
+        match &self.channels.wm_sender {
             Some(wm) => wm.send(WmEvent::Home { display }),
             None => home::send(home::Event::Toggle(display)),
         }

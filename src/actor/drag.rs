@@ -3,13 +3,14 @@
 //! The event tap only publishes the latest pointer value. Geometry and drag
 //! semantics are consumed by the drag actor/reactor bridge, never in the tap.
 
+use std::cmp::Ordering as Side;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use objc2_core_foundation::{CGPoint, CGRect};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 
 use crate::actor::app::WindowId;
-use crate::common::config::{DragDropSettings, MouseAction, MouseDropAction};
+use crate::common::config::{DragDropSettings, HapticPattern, MouseDropAction};
 use crate::layout_engine::{Direction, WindowDropAction};
 pub use crate::model::drag::{
     DragCancel, DragCommit, DragKind, DragScene, DragSceneTarget, DragSource, DropIntent,
@@ -18,6 +19,7 @@ pub use crate::model::drag::{
 use crate::sys::screen::SpaceId;
 
 mod dock;
+const RESIZE_HAPTIC_REARM_POINTS: f64 = 4.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MouseButton {
@@ -28,6 +30,21 @@ pub enum MouseButton {
 #[derive(Debug, Clone, Copy)]
 pub struct DragMotion {
     pub point: CGPoint,
+}
+
+pub enum ModifierDrag {
+    Move(DragScene),
+    Resize {
+        min: CGSize,
+        max: CGSize,
+        screen_midpoint: Option<CGPoint>,
+    },
+}
+
+#[derive(Default)]
+pub struct DragMotionOutcome {
+    pub preview_changed: bool,
+    pub haptic: Option<HapticPattern>,
 }
 
 /// Latest-value transport with at most one outstanding actor wake.
@@ -69,6 +86,7 @@ pub struct Session {
     pub scene: DragScene,
     target: TargetState,
     pub kind: DragKind,
+    resize: Option<[ResizeAxis; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -123,6 +141,7 @@ impl Session {
             scene,
             target: TargetState::None,
             kind,
+            resize: None,
         }
     }
 
@@ -164,6 +183,9 @@ impl DragActor {
 
     pub fn preview_target(&self) -> Option<DropTarget> {
         let session = self.session()?;
+        if !session.kind.is_move() {
+            return None;
+        }
         if let Some(target) = session.target.validated() {
             return (session.source.tiled || target.intent.action == WindowDropAction::Stack)
                 .then_some(target);
@@ -261,9 +283,7 @@ impl DragActor {
         let Some(session) = &mut self.session else {
             return false;
         };
-        if session.source.window != window
-            || !matches!(session.kind, DragKind::NativeMove | DragKind::NativeResize)
-        {
+        if session.source.window != window || session.kind.is_modifier() {
             return false;
         }
         session.source.last_frame = frame;
@@ -280,23 +300,65 @@ impl DragActor {
         source: DragSource,
         button: MouseButton,
         point: CGPoint,
-        action: MouseAction,
-        scene: DragScene,
+        action: ModifierDrag,
     ) {
         if self.is_active() {
             return;
         }
-        let kind = match action {
-            MouseAction::Move => DragKind::ModifierMove,
-            MouseAction::None => return,
+        let session = match action {
+            ModifierDrag::Move(scene) => {
+                Session::new(source, button, point, scene, DragKind::ModifierMove)
+            }
+            ModifierDrag::Resize { min, max, screen_midpoint } => {
+                let mut session = Session::new(
+                    source,
+                    button,
+                    point,
+                    DragScene::default(),
+                    DragKind::ModifierResize,
+                );
+                let frame = source.origin_frame;
+                session.resize = Some([
+                    ResizeAxis::new(
+                        frame.origin.x,
+                        frame.size.width,
+                        point.x,
+                        min.width,
+                        max.width,
+                        screen_midpoint.map(|midpoint| midpoint.x),
+                    ),
+                    ResizeAxis::new(
+                        frame.origin.y,
+                        frame.size.height,
+                        point.y,
+                        min.height,
+                        max.height,
+                        screen_midpoint.map(|midpoint| midpoint.y),
+                    ),
+                ]);
+                session
+            }
         };
-        self.session = Some(Session::new(source, button, point, scene, kind));
+        self.session = Some(session);
     }
 
-    pub fn motion(&mut self, motion: DragMotion) -> bool {
+    pub fn motion(&mut self, motion: DragMotion) -> DragMotionOutcome {
         let Some(session) = &mut self.session else {
-            return false;
+            return DragMotionOutcome::default();
         };
+        if let Some([x, y]) = &mut session.resize {
+            session.pointer = motion.point;
+            let (left, width, x_haptic) = x.resize(motion.point.x);
+            let (top, height, y_haptic) = y.resize(motion.point.y);
+            session.source.last_frame =
+                CGRect::new(CGPoint::new(left, top), CGSize::new(width, height));
+            // Coalesce both axes into one tap, preferring a size limit.
+            let haptic = x_haptic.max(y_haptic).map(|haptic| match haptic {
+                ResizeHaptic::Limit => HapticPattern::Generic,
+                ResizeHaptic::Midpoint => HapticPattern::LevelChange,
+            });
+            return DragMotionOutcome { preview_changed: false, haptic };
+        }
         let home_preview_changed = contains(session.source.origin_frame, session.pointer, 0.0)
             != contains(session.source.origin_frame, motion.point, 0.0);
         session.pointer = motion.point;
@@ -316,14 +378,17 @@ impl DragActor {
         if changed {
             session.target = next.map_or(TargetState::None, TargetState::Candidate);
         }
-        changed || home_preview_changed
+        DragMotionOutcome {
+            preview_changed: changed || home_preview_changed,
+            haptic: None,
+        }
     }
 
-    pub fn interactive_update(&mut self) -> Option<(WindowId, CGRect)> {
-        let Some(session) = &mut self.session else {
-            return None;
-        };
-        (session.kind == DragKind::ModifierMove)
+    pub fn interactive_update(&self) -> Option<(WindowId, CGRect)> {
+        let session = self.session()?;
+        session
+            .kind
+            .is_modifier()
             .then_some((session.source.window, session.source.last_frame))
     }
 
@@ -362,6 +427,128 @@ impl DragActor {
         if session.target.intent().is_some_and(|intent| intent.window == window) {
             session.target = TargetState::None;
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SizeLimit {
+    Min,
+    Max,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ResizeHaptic {
+    Midpoint,
+    Limit,
+}
+
+#[derive(Debug, Clone)]
+struct ResizeAxis {
+    origin: f64,
+    size: f64,
+    anchor: f64,
+    leading: bool,
+    min: f64,
+    max: f64,
+    limit: Option<SizeLimit>,
+    midpoint: Option<f64>,
+    midpoint_side: Side,
+}
+
+impl ResizeAxis {
+    fn new(origin: f64, size: f64, anchor: f64, min: f64, max: f64, midpoint: Option<f64>) -> Self {
+        // The starting size stays reachable even if it falls outside the app's limits.
+        let min = min.min(size).max(1.0);
+        let max = if max > 0.0 {
+            max.max(size).max(min)
+        } else {
+            f64::INFINITY
+        };
+        let leading = anchor < origin + size / 2.0;
+        let edge = if leading { origin } else { origin + size };
+        let mut axis = Self {
+            origin,
+            size,
+            anchor,
+            leading,
+            min,
+            max,
+            limit: None,
+            midpoint,
+            midpoint_side: Side::Equal,
+        };
+        axis.crossed_midpoint(edge);
+        axis
+    }
+
+    fn resize(&mut self, point: f64) -> (f64, f64, Option<ResizeHaptic>) {
+        let delta = point - self.anchor;
+        let requested = if self.leading {
+            self.size - delta
+        } else {
+            self.size + delta
+        };
+        let (origin, size) = if delta == 0.0 {
+            (self.origin, self.size)
+        } else {
+            let size = requested.clamp(self.min, self.max);
+            let origin = if self.leading {
+                self.origin + self.size - size
+            } else {
+                self.origin
+            };
+            (origin, size)
+        };
+        let edge = if self.leading { origin } else { origin + size };
+        let hit_limit = self.hit_limit(requested, delta != 0.0);
+        let crossed_midpoint = self.crossed_midpoint(edge);
+        let haptic = if hit_limit {
+            Some(ResizeHaptic::Limit)
+        } else {
+            crossed_midpoint.then_some(ResizeHaptic::Midpoint)
+        };
+        (origin, size, haptic)
+    }
+
+    fn hit_limit(&mut self, requested: f64, moved: bool) -> bool {
+        // A fixed dimension has one stop, even if the pointer reverses direction.
+        let limit = if moved && (requested <= self.min || self.min == self.max) {
+            Some(SizeLimit::Min)
+        } else if moved && requested >= self.max {
+            Some(SizeLimit::Max)
+        } else {
+            None
+        };
+        let hit = limit.is_some() && limit != self.limit;
+        let rearm = RESIZE_HAPTIC_REARM_POINTS.min((self.max - self.min) / 2.0);
+        if hit
+            || self.limit.is_some_and(|limit| match limit {
+                SizeLimit::Min => requested > self.min && requested - self.min >= rearm,
+                SizeLimit::Max => requested < self.max && self.max - requested >= rearm,
+            })
+        {
+            self.limit = limit;
+        }
+        hit
+    }
+
+    fn crossed_midpoint(&mut self, edge: f64) -> bool {
+        let Some(midpoint) = self.midpoint else { return false };
+        let offset = edge - midpoint;
+        let crossed = match self.midpoint_side {
+            Side::Less => offset >= 0.0,
+            Side::Greater => offset <= 0.0,
+            Side::Equal => false,
+        };
+        // Remember the side outside the deadband so jitter near the line is silent.
+        if offset <= -RESIZE_HAPTIC_REARM_POINTS {
+            self.midpoint_side = Side::Less;
+        } else if offset >= RESIZE_HAPTIC_REARM_POINTS {
+            self.midpoint_side = Side::Greater;
+        } else if crossed {
+            self.midpoint_side = Side::Equal;
+        }
+        crossed
     }
 }
 
@@ -440,8 +627,6 @@ pub fn preview_frame(target: DropTarget) -> CGRect {
 
 #[cfg(test)]
 mod tests {
-    use objc2_core_foundation::CGSize;
-
     use super::*;
 
     fn frame(x: f64, y: f64, width: f64, height: f64) -> CGRect {
@@ -481,7 +666,7 @@ mod tests {
         }
     }
     fn motion(actor: &mut DragActor, x: f64, y: f64) -> bool {
-        actor.motion(DragMotion { point: point(x, y) })
+        actor.motion(DragMotion { point: point(x, y) }).preview_changed
     }
     fn native(tiled: bool, last_frame: CGRect, scene: DragScene) -> DragActor {
         let mut source = source(tiled);
@@ -489,6 +674,38 @@ mod tests {
         let mut actor = DragActor::new(DragDropSettings::default());
         actor.begin_native(source, scene);
         actor
+    }
+
+    #[test]
+    fn modifier_resize_taps_at_centerlines_and_size_limits_with_drop_haptics_off() {
+        let mut actor = DragActor::new(DragDropSettings {
+            haptics_enabled: false,
+            ..Default::default()
+        });
+        actor.begin_modifier(
+            source(false),
+            MouseButton::Right,
+            point(170.0, 75.0),
+            ModifierDrag::Resize {
+                min: CGSize::ZERO,
+                max: CGSize::new(270.0, 0.0),
+                screen_midpoint: Some(point(240.0, 160.0)),
+            },
+        );
+
+        for (x, haptic, width) in [
+            (208.0, None, 238.0),
+            (211.0, Some(HapticPattern::LevelChange), 241.0),
+            (209.0, None, 239.0),
+            (245.0, Some(HapticPattern::Generic), 270.0),
+            (250.0, None, 270.0),
+        ] {
+            assert_eq!(actor.motion(DragMotion { point: point(x, 75.0) }).haptic, haptic);
+            assert_eq!(
+                actor.interactive_update(),
+                Some((w(1), frame(0.0, 0.0, width, 100.0)))
+            );
+        }
     }
 
     #[test]
@@ -578,8 +795,7 @@ mod tests {
             source(false),
             MouseButton::Left,
             point(100.0, 50.0),
-            MouseAction::Move,
-            DragScene::default(),
+            ModifierDrag::Move(DragScene::default()),
         );
         assert!(modifier_drag.preview_target().is_none());
         motion(&mut modifier_drag, 110.0, 50.0);
@@ -743,8 +959,7 @@ mod tests {
             source(true),
             MouseButton::Left,
             point(100.0, 50.0),
-            MouseAction::Move,
-            scene(frame(200.0, 0.0, 200.0, 100.0)),
+            ModifierDrag::Move(scene(frame(200.0, 0.0, 200.0, 100.0))),
         );
         motion(&mut actor, 300.0, 50.0);
         let intent = actor.intent().unwrap();
@@ -792,8 +1007,7 @@ mod tests {
             moved,
             MouseButton::Left,
             point(10.0, 10.0),
-            MouseAction::Move,
-            DragScene::default(),
+            ModifierDrag::Move(DragScene::default()),
         );
         assert_eq!(actor.cancel().unwrap().kind, DragKind::ModifierMove);
     }
@@ -805,8 +1019,7 @@ mod tests {
             source(true),
             MouseButton::Left,
             point(10.0, 10.0),
-            MouseAction::Move,
-            DragScene::default(),
+            ModifierDrag::Move(DragScene::default()),
         );
 
         assert!(actor.finish(MouseButton::Right).is_none());

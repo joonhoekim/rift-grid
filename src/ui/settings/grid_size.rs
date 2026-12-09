@@ -27,7 +27,7 @@ pub(super) fn grid(ui: Ui, model: &Rc<Model>) -> Page {
     f.sync_when(
         &size,
         |s| s.settings.grid.shape(),
-        |size, s| size.set_text(&size_text(s.settings.grid.shape())),
+        |size, shape| size.set_text(&size_text(*shape)),
     );
     let notice = restart_notice(&mut f, ui, model);
     let section = Section::new(&ui, "Grid")

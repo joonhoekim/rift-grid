@@ -12,7 +12,6 @@ const NO_ERR: i32 = 0;
 
 const K_EVENT_CLASS_APPLICATION: u32 = 1_634_758_764; // 'appl'
 const K_EVENT_APP_LAUNCHED: u32 = 5;
-const K_EVENT_APP_TERMINATED: u32 = 6;
 const K_EVENT_APP_FRONT_SWITCHED: u32 = 7;
 
 const K_EVENT_PARAM_PROCESS_ID: u32 = 1_886_613_024; // 'psn '
@@ -70,7 +69,6 @@ impl ProcessActor {
     pub fn new(sender: wm_controller::Sender, spaces_sender: spaces::Sender) -> Self {
         let types = [
             event_type(K_EVENT_CLASS_APPLICATION, K_EVENT_APP_LAUNCHED),
-            event_type(K_EVENT_CLASS_APPLICATION, K_EVENT_APP_TERMINATED),
             event_type(K_EVENT_CLASS_APPLICATION, K_EVENT_APP_FRONT_SWITCHED),
         ];
 
@@ -88,15 +86,7 @@ impl ProcessActor {
 
             let pid = match unsafe { pid_for_psn(&psn) } {
                 Some(pid) => pid,
-                None => {
-                    // A terminated process's PSN no longer resolves to a pid by
-                    // the time the event arrives; look for the apps that ended.
-                    if ev.kind == K_EVENT_APP_TERMINATED {
-                        debug!("Carbon: App terminated (pid unknown)");
-                        wm_sender.send(WmEvent::AppsMayHaveTerminated);
-                    }
-                    return NO_ERR;
-                }
+                None => return NO_ERR,
             };
 
             match ev.kind {
@@ -119,10 +109,6 @@ impl ProcessActor {
                     let info = app_info_for_pid(pid);
                     spaces_sender.send(session_event_for_front_app(&info));
                     wm_sender.send(WmEvent::AppGloballyActivated(pid));
-                }
-                K_EVENT_APP_TERMINATED => {
-                    debug!("Carbon: App terminated ({pid})");
-                    wm_sender.send(WmEvent::AppTerminated(pid));
                 }
                 _ => {}
             }

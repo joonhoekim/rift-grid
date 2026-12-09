@@ -39,11 +39,12 @@ const MOUSE_MOVE_MIN_INTERVAL_NS_LOW_POWER: u64 = 32_000_000; // 32ms ~= 31 Hz
 
 #[derive(Debug)]
 pub enum Request {
-    Warp(CGPoint),
+    Warp(CGPoint, Option<reactor::focus::FocusAuthority>),
     /// Carry the cursor's position within `from` to the same spot in `to`.
     WarpRelative {
         from: Option<CGRect>,
         to: CGRect,
+        authority: Option<reactor::focus::FocusAuthority>,
     },
     HideOnFocus,
     EnforceHidden,
@@ -53,7 +54,7 @@ pub enum Request {
     EnableHotkeys,
     SetBindingMode(String),
     KeyboardLayoutChanged(MissionControlSettings),
-    ConfigUpdated(Config),
+    ConfigUpdated(Arc<Config>),
     /// Complete gesture routes for visible spaces with Rift management enabled.
     LayoutModesChanged(Vec<(SpaceId, crate::common::config::LayoutMode)>),
     SetLowPowerMode(bool),
@@ -214,6 +215,7 @@ impl Input {
             state.event_processing_enabled && state.mouse_hides_on_focus,
             keyed_disable || (self.activate_on_hotkey_release.get() && hotkeys_enabled),
         );
+        mask |= 1u64 << CGEventType::LeftMouseDown.0;
         // AX can acquire a drag before optional input processing is enabled.
         if state.mouse_features_enabled {
             mask |= 1u64 << CGEventType::LeftMouseDragged.0;
@@ -514,14 +516,19 @@ impl Input {
                 }
                 should_rebuild_mask = true;
             }
-            Request::Warp(_) | Request::WarpRelative { .. } => {
-                let point = match request {
-                    Request::WarpRelative { from, to } => {
-                        relative_point(event::current_cursor_location().ok(), from, to)
-                    }
-                    Request::Warp(point) => point,
+            Request::Warp(..) | Request::WarpRelative { .. } => {
+                let (point, authority) = match request {
+                    Request::WarpRelative { from, to, authority } => (
+                        relative_point(event::current_cursor_location().ok(), from, to),
+                        authority,
+                    ),
+                    Request::Warp(point, authority) => (point, authority),
                     _ => unreachable!(),
                 };
+                if authority.is_some_and(|authority| !authority.allows_warp()) {
+                    return;
+                }
+                self.mouse_focus_publisher.take_latest();
                 if let Err(e) = event::warp_mouse(point) {
                     warn!("Failed to warp mouse: {e:?}");
                 }
@@ -832,7 +839,19 @@ impl Input {
                         .reconcile_after_event_tap_reenabled(CGEvent::flags(Some(event)));
                     return true;
                 }
-                self.handle_keyboard_event(event_type, event, &mut self.state.borrow_mut())
+                let forward =
+                    self.handle_keyboard_event(event_type, event, &mut self.state.borrow_mut());
+                if forward
+                    && event_type == CGEventType::KeyDown
+                    && CGEvent::flags(Some(event)).contains(CGEventFlags::MaskCommand)
+                    && matches!(
+                        key_code_from_event(event),
+                        Some(KeyCode::Tab | KeyCode::Space | KeyCode::Backquote)
+                    )
+                {
+                    self.events_tx.send(Event::FocusInput);
+                }
+                forward
             }
             CGEventType::ScrollWheel if self.mission_control_active.get() => {
                 let continuous = CGEvent::integer_value_field(
@@ -942,6 +961,7 @@ impl Input {
                 };
                 if state.event_processing_enabled
                     && state.mouse_features_enabled
+                    && state.captured_button.is_none()
                     && action != MouseAction::None
                     && mouse_modifier_held(
                         state.mouse_settings.modifier,
@@ -955,6 +975,11 @@ impl Input {
                         action,
                     });
                     return false;
+                }
+                if event_type == CGEventType::LeftMouseDown
+                    && !event::is_rift_synthetic_event(event)
+                {
+                    self.events_tx.send(Event::FocusInput);
                 }
                 true
             }
@@ -1369,6 +1394,9 @@ unsafe extern "C-unwind" fn input_callback(
     // movement cannot stall at the edge.
     let this = unsafe { &*ctx.this };
     let mouse_point = if event_type == CGEventType::MouseMoved {
+        if event::is_rift_synthetic_event(event) {
+            return event_ref.as_ptr();
+        }
         let warped = if this.mission_control_active.get() {
             None
         } else {
@@ -2120,8 +2148,9 @@ mod tests {
         let (input, _, _) = input();
         assert!(input.hotkeys.borrow().is_empty());
         let keyboard_mask = 1u64 << CGEventType::KeyDown.0;
-        let stable_release_mask =
-            (1u64 << CGEventType::LeftMouseUp.0) | (1u64 << CGEventType::RightMouseUp.0);
+        let stable_release_mask = (1u64 << CGEventType::LeftMouseDown.0)
+            | (1u64 << CGEventType::LeftMouseUp.0)
+            | (1u64 << CGEventType::RightMouseUp.0);
         let native_drag_mask = 1u64 << CGEventType::LeftMouseDragged.0;
         assert_eq!(
             input.desired_event_mask(),
@@ -2316,7 +2345,7 @@ mod tests {
         let section = "[settings.ui.mission_control.keys]\n";
         let initial = config(true, &format!("{section}F2 = \"fit_workspace\""));
         let overview_settings = initial.settings.ui.mission_control.clone();
-        input.on_request(Request::ConfigUpdated(initial), &recovery);
+        input.on_request(Request::ConfigUpdated(Arc::new(initial)), &recovery);
         input.on_request(Request::EnableHotkeys, &recovery);
         let key = |code| {
             let event = CGEvent::new_keyboard_event(None, code, true).unwrap();
@@ -2342,7 +2371,10 @@ mod tests {
         assert!(wm_rx.try_recv().is_err());
 
         input.on_request(
-            Request::ConfigUpdated(config(true, &format!("{section}F3 = \"fit_all_workspaces\""))),
+            Request::ConfigUpdated(Arc::new(config(
+                true,
+                &format!("{section}F3 = \"fit_all_workspaces\""),
+            ))),
             &recovery,
         );
         assert!(!key(99));
@@ -2354,13 +2386,19 @@ mod tests {
         global(wm_rx.try_recv().unwrap().1);
         assert!(rx.try_recv().is_err());
 
-        input.on_request(Request::ConfigUpdated(config(true, section)), &recovery);
+        input.on_request(
+            Request::ConfigUpdated(Arc::new(config(true, section))),
+            &recovery,
+        );
         assert!(key(99));
         assert!(key(24), "an empty map disables the former built-in zoom key");
         assert!(rx.try_recv().is_err());
 
         input.on_request(
-            Request::ConfigUpdated(config(false, &format!("{section}F3 = \"fit_all_workspaces\""))),
+            Request::ConfigUpdated(Arc::new(config(
+                false,
+                &format!("{section}F3 = \"fit_all_workspaces\""),
+            ))),
             &recovery,
         );
         assert!(key(99));

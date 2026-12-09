@@ -6,14 +6,13 @@ use crate::actor::reactor::LayoutEvent;
 use crate::common::collections::{HashMap, HashSet};
 use crate::sys::screen::SpaceId;
 
-pub(crate) struct EmitLayoutPayload<'a> {
+pub(crate) struct WindowDiscovery<'a> {
     pub(crate) pid: pid_t,
     pub(crate) known_visible: &'a [WindowId],
     pub(crate) resumed: &'a HashSet<WindowId>,
     pub(crate) app_info: &'a Option<AppInfo>,
     // Authoritative ownership and location allowing geometry fallback, respectively.
     pub(crate) window_spaces: HashMap<WindowId, (Option<SpaceId>, Option<SpaceId>)>,
-    pub(crate) active_spaces: Vec<SpaceId>,
     pub(crate) focused_window: Option<(SpaceId, WindowId)>,
 }
 
@@ -21,46 +20,49 @@ impl Reactor {
     pub(in crate::actor::reactor) fn reconcile_discovered_windows(
         &mut self,
         changes: &mut Changes,
-        payload: EmitLayoutPayload<'_>,
+        discovery: WindowDiscovery<'_>,
     ) {
-        let EmitLayoutPayload {
+        let WindowDiscovery {
             pid,
             known_visible,
             resumed,
             app_info,
             window_spaces,
-            active_spaces,
             focused_window,
-        } = payload;
-        if self.state.windows.window_ids_for_pid(pid).next().is_none() {
+        } = discovery;
+        if self.windows.window_ids_for_pid(pid).next().is_none() {
             return;
         }
 
+        let active_spaces: Vec<_> = self
+            .space_state
+            .screens
+            .iter()
+            .filter_map(|screen| screen.space)
+            .filter(|space| self.is_space_active(*space))
+            .collect();
         let native_visible = |wid| {
-            self.state
-                .windows
+            self.windows
                 .record(wid)
                 .and_then(|record| record.window_server_id())
-                .is_some_and(|id| self.state.windows.is_window_visible(id))
+                .is_some_and(|id| self.windows.is_window_visible(id))
         };
         let has_visible = self
-            .state
             .windows
             .window_ids_for_pid(pid)
-            .any(|wid| native_visible(wid) && self.state.windows.can_reconcile_admission(wid));
+            .any(|wid| native_visible(wid) && self.windows.can_reconcile_admission(wid));
         let known_visible: HashSet<_> = known_visible.iter().copied().collect();
         let mut observations: Vec<_> = self
-            .state
             .windows
             .window_ids_for_pid(pid)
             .filter_map(|wid| {
                 let (native, discovery) = *window_spaces.get(&wid)?;
-                let window = self.state.windows.window(wid)?;
+                let window = self.windows.window(wid)?;
                 // Minimized windows can still claim persisted slots before pruning.
-                if window.info.is_minimized && !self.state.windows.is_claimed(wid) {
+                if window.info.is_minimized && !self.windows.is_claimed(wid) {
                     return Some((native.or(discovery)?, wid));
                 }
-                if !self.state.windows.can_reconcile_admission(wid) {
+                if !self.windows.can_reconcile_admission(wid) {
                     return None;
                 }
                 let space = discovery?;

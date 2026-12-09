@@ -5,20 +5,25 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dispatchr::queue;
 use dispatchr::time::Time;
-use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
+use objc2::rc::Retained;
+use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
+use objc2_foundation::NSObjectProtocol;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use strum::VariantNames;
 use tracing::{debug, error, info, instrument, warn};
 
 use crate::common::config::WorkspaceSelector;
-use crate::sys::app::{NSRunningApplicationExt, pid_t};
+use crate::sys::app::{ApplicationObservation, LaunchProperty, NSRunningApplicationExt, pid_t};
 
 pub type Sender = actor::Sender<WmEvent>;
+
+const APP_LAUNCH_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppDiscoverySource {
@@ -42,7 +47,7 @@ use crate::actor::app::{AppInfo, AppThreadHandle, Request};
 use crate::actor::spaces::ForwardedSpaceState;
 use crate::actor::{self, config, input, mission_control, reactor};
 use crate::model::tx_store::WindowTxStore;
-use crate::sys::dispatch::DispatchExt;
+use crate::sys::dispatch::{DispatchExt, ProcessExitWatch, on_proc_exit};
 use crate::sys::screen::CoordinateConverter;
 use crate::{layout_engine as layout, sys};
 
@@ -55,17 +60,18 @@ pub enum WmEvent {
     AppLaunch(pid_t, AppInfo, AppDiscoverySource),
     AppGloballyActivated(pid_t),
     AppGloballyDeactivated(pid_t),
-    AppTerminated(pid_t),
-    /// An app terminated whose pid could not be read: each tracked app that is
-    /// no longer running is treated as terminated.
-    AppsMayHaveTerminated,
+    AppReady(pid_t, u64),
+    PendingAppExited(pid_t, u64),
+    PendingAppExpired(pid_t, u64),
+    AppTerminated(pid_t, AppThreadHandle),
     AppExited(pid_t, AppThreadHandle),
     SpaceStateUpdated(ForwardedSpaceState, CoordinateConverter),
     PowerStateChanged(bool),
     KeyboardLayoutChanged,
     OverviewChanged,
     OverviewActivationTarget(reactor::OverviewTarget),
-    ConfigUpdated(crate::common::config::Config),
+    OverviewFocusOutcome(Instant, bool),
+    ConfigUpdated(Arc<crate::common::config::Config>),
     Command(WmCommand),
     /// A grid swipe up (`out`) or down: the Overview's next stage.
     OverviewStep {
@@ -201,7 +207,7 @@ impl WmCmd {
 
 pub struct Config {
     pub restore_file: PathBuf,
-    pub config: crate::common::config::Config,
+    pub config: Arc<crate::common::config::Config>,
 }
 
 pub struct WmController {
@@ -220,6 +226,19 @@ pub struct WmController {
     discovered: bool,
     /// When `sync_apps` last ran.
     synced_at: Option<Instant>,
+    pending: HashMap<pid_t, PendingApp>,
+    next_observation: u64,
+}
+
+struct PendingApp {
+    app: Retained<NSRunningApplication>,
+    info: AppInfo,
+    source: AppDiscoverySource,
+    property: LaunchProperty,
+    observation: u64,
+    deadline: Instant,
+    _ready: ApplicationObservation,
+    _exit: ProcessExitWatch,
 }
 
 // Reserve before spawning; retain the reservation until AX resources are dropped.
@@ -296,8 +315,19 @@ impl AppLifecycle {
         pids
     }
 
-    fn terminate(&mut self, pid: pid_t) {
-        if let Some((handle, phase)) = self.actors.get_mut(&pid) {
+    /// Stop `pid`'s actor, found ended by `sync`.
+    fn terminate_ended(&mut self, pid: pid_t) {
+        if let Some((handle, _)) = self.actors.get(&pid) {
+            let handle = handle.clone();
+            self.terminate(pid, &handle);
+        }
+    }
+
+    fn terminate(&mut self, pid: pid_t, terminated: &AppThreadHandle) {
+        if let Some((handle, phase)) = self.actors.get_mut(&pid)
+            && handle.same_actor(terminated)
+            && matches!(phase, AppPhase::Active)
+        {
             *phase = AppPhase::Stopping(None);
             _ = handle.send(Request::Terminate);
         }
@@ -380,10 +410,6 @@ impl WmController {
         window_tx_store: Option<WindowTxStore>,
     ) -> (Self, actor::Sender<WmEvent>) {
         let (sender, receiver) = actor::channel();
-        sys::app::set_application_callback({
-            let sender = sender.clone();
-            move |pid, info| sender.send(WmEvent::AppLaunch(pid, info, AppDiscoverySource::Process))
-        });
         let this = Self {
             config,
             config_tx,
@@ -397,6 +423,8 @@ impl WmController {
             apps: AppLifecycle::default(),
             discovered: false,
             synced_at: None,
+            pending: HashMap::new(),
+            next_observation: 0,
         };
         (this, sender)
     }
@@ -429,6 +457,11 @@ impl WmController {
                     tx.send(mission_control::Event::ActivationTarget(target));
                 }
             }
+            OverviewFocusOutcome(stamp, focused) => {
+                if let Some(tx) = &self.mission_control_tx {
+                    tx.send(mission_control::Event::FocusOutcome(stamp, focused));
+                }
+            }
             OverviewChanged => {
                 if let Some(tx) = &self.mission_control_tx {
                     tx.send(mission_control::Event::RefreshCurrentWorkspace);
@@ -436,6 +469,13 @@ impl WmController {
             }
             SpaceStateUpdated(space_state, converter) => {
                 self.events_tx.send(Event::SpaceStateChanged(space_state.clone()));
+                if space_state.authoritative
+                    && let Some(tx) = &self.mission_control_tx
+                {
+                    tx.send(mission_control::Event::DesktopDisplays(
+                        space_state.screens.clone(),
+                    ));
+                }
                 _ = self
                     .input_tx
                     .send(input::Request::SpaceStateUpdated(space_state.clone(), converter));
@@ -465,14 +505,18 @@ impl WmController {
                 );
             }
             DiscoverRunningApps => {
-                for (pid, info) in sys::app::running_apps(None) {
-                    self.new_app(pid, info, AppDiscoverySource::Process);
+                for app in NSWorkspace::sharedWorkspace().runningApplications().into_iter() {
+                    if !should_spawn_app(app.activationPolicy(), AppDiscoverySource::Process) {
+                        continue;
+                    }
+                    let info = AppInfo::from(&*app);
+                    self.consider_app(app, info, AppDiscoverySource::Process, None);
                 }
                 self.discovered = true;
             }
             SyncApps => self.sync_apps(true),
             AppLaunch(pid, info, source) => {
-                self.new_app(pid, info, source);
+                self.new_app(pid, info, source, Some(Instant::now() + APP_LAUNCH_TIMEOUT));
             }
             AppGloballyActivated(pid) => {
                 _ = self.input_tx.send(input::Request::EnforceHidden);
@@ -482,17 +526,33 @@ impl WmController {
             AppGloballyDeactivated(pid) => {
                 self.events_tx.send(Event::ApplicationGloballyDeactivated(pid));
             }
-            AppTerminated(pid) => {
-                sys::app::remove_application_observer(pid);
-                self.apps.terminate(pid);
+            AppReady(pid, observation) => {
+                if let Some(PendingApp {
+                    app,
+                    info,
+                    source,
+                    deadline,
+                    _ready,
+                    _exit,
+                    ..
+                }) = self.take_pending(pid, observation)
+                {
+                    drop((_ready, _exit));
+                    self.consider_app(app, info, source, Some(deadline));
+                }
             }
-            AppsMayHaveTerminated => self.sync_apps(true),
+            PendingAppExited(pid, observation) | PendingAppExpired(pid, observation) => {
+                self.take_pending(pid, observation);
+            }
+            AppTerminated(pid, handle) => {
+                self.apps.terminate(pid, &handle);
+            }
             AppExited(pid, handle) => {
                 let gave_up = self.apps.is_active(pid, &handle);
                 if let Some(relaunch) = self.apps.exited(pid, &handle) {
                     self.events_tx.send(Event::AppActorExited(pid, handle));
                     if let Some((info, source)) = relaunch {
-                        self.new_app(pid, info, source);
+                        self.new_app(pid, info, source, None);
                     } else if gave_up && sys::app::is_running(pid) {
                         let delay = self.apps.attach_failed(pid, Instant::now());
                         warn!(pid, ?delay, "Could not attach a running app; trying again");
@@ -665,12 +725,11 @@ impl WmController {
         let sync = self.apps.sync(attachable, sys::app::is_running, own, at);
         for pid in sync.ended {
             debug!(?pid, "App no longer running; terminating its actor");
-            sys::app::remove_application_observer(pid);
-            self.apps.terminate(pid);
+            self.apps.terminate_ended(pid);
         }
         for (pid, info) in sync.attach {
             info!(pid, bundle = ?info.bundle_id, "Attaching a running app that has no actor");
-            self.new_app(pid, info, AppDiscoverySource::Process);
+            self.new_app(pid, info, AppDiscoverySource::Process, None);
         }
     }
 
@@ -682,73 +741,68 @@ impl WmController {
         let Some(running_app) = NSRunningApplication::with_process_id(pid) else {
             return;
         };
-        self.new_app(pid, AppInfo::from(&*running_app), AppDiscoverySource::Process);
+        let info = AppInfo::from(&*running_app);
+        self.consider_app(running_app, info, AppDiscoverySource::Process, None);
     }
 
-    fn new_app(&mut self, pid: pid_t, info: AppInfo, source: AppDiscoverySource) {
-        // Leave Rift's own UI to AppKit; managing it through AX causes focus feedback loops.
-        if pid == std::process::id() as pid_t {
-            return;
-        }
-
+    fn new_app(
+        &mut self,
+        pid: pid_t,
+        info: AppInfo,
+        source: AppDiscoverySource,
+        launch_deadline: Option<Instant>,
+    ) {
         let Some(running_app) = NSRunningApplication::with_process_id(pid) else {
             debug!(?pid, "Failed to resolve NSRunningApplication for new app");
             return;
         };
+        self.consider_app(running_app, info, source, launch_deadline);
+    }
 
-        let policy = running_app.activationPolicy();
-        // A process started outside LaunchServices reads Prohibited until it
-        // sets its policy, and may show a window before rift reads Regular. A
-        // window shows it is an app, so wait for the policy as for Accessory.
-        let prohibited = policy == NSApplicationActivationPolicy::Prohibited;
-        if prohibited && source != AppDiscoverySource::WindowServer {
-            debug!(?pid, bundle = ?info.bundle_id, "App is prohibited; not spawning");
+    fn consider_app(
+        &mut self,
+        running_app: Retained<NSRunningApplication>,
+        info: AppInfo,
+        mut source: AppDiscoverySource,
+        mut launch_deadline: Option<Instant>,
+    ) {
+        let pid = running_app.pid();
+        // Leave Rift's own UI to AppKit; managing it through AX causes focus feedback loops.
+        if pid <= 0 || pid == std::process::id() as pid_t || running_app.isTerminated() {
             return;
         }
-        if !should_spawn_app(policy, source) {
-            if policy != NSApplicationActivationPolicy::Accessory && !prohibited {
-                return;
-            }
-            sys::app::ensure_activation_policy_observer(pid, running_app.clone(), info.clone());
-            debug!(
-                pid = ?pid,
-                bundle = ?info.bundle_id,
-                "App not yet regular; deferring spawn until activation policy changes"
-            );
-
-            if running_app.activationPolicy() == NSApplicationActivationPolicy::Regular {
-                sys::app::remove_activation_policy_observer(pid);
-            } else {
-                return;
+        if let Some(pending) = self.pending.get(&pid)
+            && pending.app.isEqual(Some(&running_app))
+        {
+            launch_deadline = Some(pending.deadline);
+            if pending.source == AppDiscoverySource::WindowServer {
+                source = AppDiscoverySource::WindowServer;
             }
         }
-
-        if !running_app.isFinishedLaunching() {
-            let override_handler = (source == AppDiscoverySource::WindowServer).then(|| {
-                let sender = self.sender.clone();
-                std::sync::Arc::new(move |pid, info| {
-                    sender.send(WmEvent::AppLaunch(pid, info, AppDiscoverySource::WindowServer));
-                }) as std::sync::Arc<dyn Fn(pid_t, AppInfo) + Send + Sync>
-            });
-            sys::app::ensure_finished_launching_observer(
-                pid,
-                running_app.clone(),
-                info.clone(),
-                override_handler,
-            );
-            debug!(
-                pid = ?pid,
-                bundle = ?info.bundle_id,
-                "App has not finished launching; deferring spawn until finished"
-            );
-
-            if running_app.isFinishedLaunching() {
-                sys::app::remove_finished_launching_observer(pid);
-            } else {
+        let policy = running_app.activationPolicy();
+        let prerequisite = if should_spawn_app(policy, source) {
+            (!running_app.isFinishedLaunching()).then_some(LaunchProperty::FinishedLaunching)
+        } else {
+            // A new app can report Prohibited until it sets its activation policy,
+            // including when its first window appears before the policy changes.
+            if !matches!(
+                policy,
+                NSApplicationActivationPolicy::Accessory
+                    | NSApplicationActivationPolicy::Prohibited
+            ) || info.bundle_id.as_deref() == Some("com.apple.loginwindow")
+            {
                 return;
             }
+            Some(LaunchProperty::ActivationPolicy)
+        };
+        if let Some(property) = prerequisite {
+            if let Some(deadline) = launch_deadline.filter(|deadline| *deadline > Instant::now()) {
+                self.defer_app(running_app, info, source, property, deadline);
+            }
+            return;
         }
 
+        self.pending.remove(&pid);
         if let Some((handle, rx)) = self.apps.reserve(pid, info.clone(), source) {
             actor::app::spawn_app_thread(
                 pid,
@@ -760,6 +814,58 @@ impl WmController {
                 rx,
             );
         }
+    }
+
+    fn defer_app(
+        &mut self,
+        app: Retained<NSRunningApplication>,
+        info: AppInfo,
+        source: AppDiscoverySource,
+        property: LaunchProperty,
+        deadline: Instant,
+    ) {
+        let pid = app.pid();
+        if let Some(pending) = self.pending.get_mut(&pid)
+            && pending.property == property
+            && pending.app.isEqual(Some(&app))
+        {
+            pending.source = source;
+            return;
+        }
+        self.pending.remove(&pid);
+        self.next_observation += 1;
+        let observation = self.next_observation;
+        let sender = self.sender.clone();
+        let ready = ApplicationObservation::new(app.clone(), property, move || {
+            sender.send(WmEvent::AppReady(pid, observation));
+        });
+        let sender = self.sender.clone();
+        let exit = on_proc_exit(pid, move || {
+            sender.send(WmEvent::PendingAppExited(pid, observation));
+        });
+        self.pending.insert(pid, PendingApp {
+            app,
+            info,
+            source,
+            property,
+            observation,
+            deadline,
+            _ready: ready,
+            _exit: exit,
+        });
+        let delay = deadline.saturating_duration_since(Instant::now());
+        queue::main().after_f_s(
+            Time::NOW.new_after(delay.as_nanos() as i64),
+            (self.sender.clone(), WmEvent::PendingAppExpired(pid, observation)),
+            |(sender, event)| sender.send(event),
+        );
+    }
+
+    fn take_pending(&mut self, pid: pid_t, observation: u64) -> Option<PendingApp> {
+        if self.pending.get(&pid)?.observation != observation {
+            return None;
+        }
+        self.pending.remove(&pid)
     }
 
     fn reload_config(&self) {
@@ -842,7 +948,7 @@ mod app_lifecycle_tests {
         for pid in [1, 2, 3] {
             let _ = apps.reserve(pid, info(), AppDiscoverySource::Process);
         }
-        apps.terminate(3);
+        apps.terminate_ended(3);
         assert_eq!(apps.ended(|pid| pid == 1), vec![2], "3 is stopping already");
         assert!(apps.ended(|_| true).is_empty());
     }
@@ -911,7 +1017,7 @@ mod app_lifecycle_tests {
 
         // An app asked to stop did not fail to attach.
         let (handle, _rx) = apps.reserve(9, info(), AppDiscoverySource::Process).unwrap();
-        apps.terminate(9);
+        apps.terminate_ended(9);
         assert!(!apps.is_active(9, &handle));
 
         // A failed app that quit is forgotten, so its pid starts fresh if reused.
@@ -947,12 +1053,16 @@ mod app_lifecycle_tests {
             let (old, mut rx) = apps.reserve(42, info(), AppDiscoverySource::Process).unwrap();
             assert!(apps.reserve(42, info(), AppDiscoverySource::Process).is_none());
             if terminated {
-                apps.terminate(42);
+                apps.terminate(42, &old);
                 assert!(matches!(rx.try_recv().unwrap().1, Request::Terminate));
                 assert!(apps.reserve(42, info(), AppDiscoverySource::Process).is_none());
+                apps.terminate(42, &old);
+                assert!(rx.try_recv().is_err());
             }
-            assert!(apps.exited(42, &old).is_some());
-            let (new, _rx) = apps.reserve(42, info(), AppDiscoverySource::Process).unwrap();
+            assert_eq!(apps.exited(42, &old).unwrap().is_some(), terminated);
+            let (new, mut rx) = apps.reserve(42, info(), AppDiscoverySource::Process).unwrap();
+            apps.terminate(42, &old);
+            assert!(rx.try_recv().is_err());
             assert!(apps.exited(42, &old).is_none());
             assert!(!new.same_actor(&old));
             assert!(apps.reserve(42, info(), AppDiscoverySource::Process).is_none());

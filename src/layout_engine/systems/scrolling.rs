@@ -1486,7 +1486,10 @@ impl ScrollingLayoutSystem {
     pub(crate) fn presentation(
         &self,
         layout: LayoutId,
-    ) -> Option<(ViewportPresentation, Vec<(WindowId, CGRect, bool)>)> {
+    ) -> Option<(
+        ViewportPresentation,
+        impl Iterator<Item = (WindowId, CGRect, bool)> + '_,
+    )> {
         let state = self.layouts.get(layout)?;
         let g = state.geometry.as_ref()?;
         let mut motion = state.camera.motion.clone();
@@ -1499,15 +1502,11 @@ impl ScrollingLayoutSystem {
             tiling: g.tiling,
             screen: g.screen,
         };
-        let frames = g
-            .frames
-            .iter()
-            .map(|&(wid, frame)| {
-                state
-                    .fullscreen_frame(g, wid)
-                    .map_or_else(|| (wid, frame.round(), false), |frame| (wid, frame, true))
-            })
-            .collect();
+        let frames = g.frames.iter().map(|&(wid, frame)| {
+            state
+                .fullscreen_frame(g, wid)
+                .map_or_else(|| (wid, frame.round(), false), |frame| (wid, frame, true))
+        });
         Some((camera, frames))
     }
 
@@ -2123,6 +2122,23 @@ impl LayoutSystem for ScrollingLayoutSystem {
             LayoutEdit::Fullscreen { within_gaps } => {
                 EditResult::Raise(self.toggle_fullscreen(layout, within_gaps))
             }
+            LayoutEdit::ExitFullscreen(window) => {
+                let Some(state) = self.layouts.get_mut(layout) else {
+                    return EditResult::Unchanged;
+                };
+                if state.arrangement.fullscreen.remove(&window).is_none() {
+                    return EditResult::Unchanged;
+                }
+                let active = state.arrangement.active_column;
+                if state.camera.fullscreen_restore.is_some()
+                    && state.restore_fullscreen_view()
+                    && state.arrangement.active_column != active
+                {
+                    state.arrangement.active_column = active;
+                    state.reveal(&self.settings);
+                }
+                EditResult::Changed
+            }
             LayoutEdit::Swap(a, b) => EditResult::from(self.swap_windows(layout, a, b)),
             LayoutEdit::Drop { source, target, action } => {
                 EditResult::from(self.apply_target_drop(layout, source, target, action))
@@ -2434,6 +2450,20 @@ fn set_height_share(column: &mut Column, row: usize, share: f64, scale: f64) {
 }
 
 impl ScrollingLayoutSystem {
+    pub(crate) fn window_positions(
+        &self,
+        layout: LayoutId,
+    ) -> HashMap<WindowId, rift_protocol::WindowLayoutPosition> {
+        let state = self.layouts.get(layout).expect("unknown scrolling layout");
+        let mut positions = HashMap::default();
+        for (column, strip) in state.arrangement.columns.iter().enumerate() {
+            for (row, entry) in strip.rows.iter().enumerate() {
+                positions.insert(entry.window, rift_protocol::WindowLayoutPosition { column, row });
+            }
+        }
+        positions
+    }
+
     pub(crate) fn draw_tree(&self, layout: LayoutId) -> String {
         let Some(state) = self.layouts.get(layout) else {
             return String::new();
@@ -2510,7 +2540,6 @@ pub(crate) mod tests {
             .presentation(layout)
             .map(|(camera, frames)| {
                 frames
-                    .into_iter()
                     .map(|(wid, frame, fixed)| {
                         (wid, camera.frame_at_offset(frame, fixed, 1.0, camera.offset()))
                     })
@@ -2597,6 +2626,59 @@ pub(crate) mod tests {
                     .changed()
             );
         }
+    }
+
+    #[test]
+    fn exit_fullscreen_keeps_the_directional_destination_in_view() {
+        for style in [
+            ScrollingFocusNavigationStyle::Niri,
+            ScrollingFocusNavigationStyle::Anchored,
+        ] {
+            let mut f = Fixture::new(3);
+            f.system.settings.focus_navigation_style = style;
+            f.system.toggle_fullscreen(f.layout, false);
+            f.select(2);
+            f.system.finish_viewport(f.layout);
+            f.system.toggle_fullscreen(f.layout, false);
+            f.system.finish_viewport(f.layout);
+            assert_eq!(
+                f.system.focus(f.layout, Focus::Direction(Direction::Right)).window,
+                Some(wid(3))
+            );
+            f.system.finish_viewport(f.layout);
+            let destination = f.frame(3);
+            assert!(
+                destination.min().x >= f.screen.min().x && destination.max().x <= f.screen.max().x
+            );
+
+            assert!(f.system.edit(f.layout, LayoutEdit::ExitFullscreen(wid(2))).changed());
+            f.system.finish_viewport(f.layout);
+            assert_eq!(f.selected(), Some(wid(3)));
+            assert_eq!(f.frame(3), destination);
+            assert_ne!(f.frame(2), f.screen);
+            assert_eq!(f.frame(1), f.screen);
+        }
+    }
+
+    #[test]
+    fn exit_fullscreen_restores_the_view_when_focus_moves_within_the_column() {
+        let mut f = Fixture::new(3);
+        f.drop(3, 2, WindowDropAction::Insert(Direction::Down));
+        f.select(2);
+        f.system.finish_viewport(f.layout);
+        let normal = f.frame(3);
+        f.system.toggle_fullscreen(f.layout, false);
+        f.system.finish_viewport(f.layout);
+        assert_ne!(f.frame(3), normal);
+
+        assert_eq!(
+            f.system.focus(f.layout, Focus::Direction(Direction::Down)).window,
+            Some(wid(3))
+        );
+        assert!(f.system.edit(f.layout, LayoutEdit::ExitFullscreen(wid(2))).changed());
+        f.system.finish_viewport(f.layout);
+        assert_eq!(f.selected(), Some(wid(3)));
+        assert_eq!(f.frame(3), normal);
     }
 
     #[test]

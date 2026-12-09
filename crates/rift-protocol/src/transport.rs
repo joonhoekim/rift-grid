@@ -151,7 +151,7 @@ pub type JsonRiftResponse = RiftResponse<Value>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::LayoutCommand;
+    use crate::{LayoutCommand, ReactorCommand, RestoreScope, RestoreSource};
 
     #[test]
     fn claim_requests_use_the_window_claim_wire_shape() {
@@ -295,6 +295,17 @@ mod tests {
     }
 
     #[test]
+    fn response_is_untagged() {
+        let response = RiftResponse::Success {
+            data: serde_json::json!({ "ok": true }),
+        };
+        assert_eq!(
+            serde_json::to_value(response).unwrap(),
+            serde_json::json!({ "data": { "ok": true } })
+        );
+    }
+
+    #[test]
     fn legacy_stringified_reactor_commands_still_decode() {
         let request: RiftRequest = serde_json::from_value(serde_json::json!({
             "execute_command": {
@@ -306,6 +317,23 @@ mod tests {
 
         assert_eq!(request, RiftRequest::ExecuteCommand {
             command: RiftCommand::Layout(LayoutCommand::SwitchToWorkspace(5)),
+        });
+    }
+
+    #[test]
+    fn legacy_restore_command_defaults_to_portable_source_policy() {
+        let request: RiftRequest = serde_json::from_value(serde_json::json!({
+            "execute_command": {"command": {"reactor": {
+                "restore_layout": {"path": "layout.ron", "scope": "workspace"}
+            }}}
+        }))
+        .unwrap();
+        assert_eq!(request, RiftRequest::ExecuteCommand {
+            command: RiftCommand::Reactor(ReactorCommand::RestoreLayout {
+                path: "layout.ron".into(),
+                scope: RestoreScope::Workspace,
+                source: RestoreSource::SavedActiveSpace,
+            }),
         });
     }
 

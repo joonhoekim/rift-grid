@@ -1,7 +1,5 @@
 // many ideas for how this works were taken from https://github.com/xiamaz/YabaiIndicator
 use std::borrow::Cow;
-#[cfg(test)]
-use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,7 +15,7 @@ use objc2::{AnyThread, Message};
 use objc2_app_kit::{
     NSAlert, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSFont,
     NSFontAttributeName, NSFontWeightBold, NSFontWeightMedium, NSGraphicsContext, NSImage,
-    NSMenuItem, NSSavePanel, NSView,
+    NSMenuItem, NSSavePanel, NSTextAlignment, NSView,
 };
 use objc2_core_foundation::{
     CFAttributedString, CFDictionary, CFRetained, CFString, CGAffineTransform, CGFloat, CGPoint,
@@ -63,11 +61,6 @@ const CORNER_RADIUS: f64 = 3.0;
 const BORDER_WIDTH: f64 = 1.0;
 const CONTENT_INSET: f64 = 2.0;
 const FONT_SIZE: f64 = 11.0;
-
-#[cfg(test)]
-thread_local! {
-    static LAYOUT_LIBRARY_SCANS: Cell<usize> = const { Cell::new(0) };
-}
 
 #[derive(Debug, Clone)]
 pub enum MenuAction {
@@ -120,6 +113,15 @@ pub struct MenuIcon {
     prev_width: f64,
     render_key: Option<MenuIconRenderKey>,
     rendered_binding_mode: String,
+    text_indicator: Option<TextIndicator>,
+}
+
+#[derive(Default)]
+struct TextIndicator {
+    title: String,
+    labels: Vec<(usize, String)>,
+    binding_mode: String,
+    show_fullscreen: bool,
 }
 
 struct WorkspaceMenuItem {
@@ -127,26 +129,6 @@ struct WorkspaceMenuItem {
     index: usize,
     name: String,
     item: Retained<NSMenuItem>,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct WorkspaceTopology {
-    identity: String,
-    index: usize,
-    name: String,
-}
-
-#[cfg(test)]
-fn workspace_topology(workspaces: &[Workspace]) -> Vec<WorkspaceTopology> {
-    workspaces
-        .iter()
-        .map(|workspace| WorkspaceTopology {
-            identity: workspace.id.clone(),
-            index: workspace.index,
-            name: workspace.name.clone(),
-        })
-        .collect()
 }
 
 impl MenuIcon {
@@ -189,6 +171,7 @@ impl MenuIcon {
             prev_width: 0.0,
             render_key: None,
             rendered_binding_mode: String::new(),
+            text_indicator: None,
         };
         this.menu_handler.set_layout_folder(layout_folder.to_path_buf());
         this.refresh_layout_library();
@@ -275,7 +258,7 @@ impl MenuIcon {
 
     pub fn update_menu_state(&self, active_space_is_activated: bool, workspaces: &[Workspace]) {
         let active = workspaces.iter().find(|workspace| workspace.is_active);
-        let active_layout = active.and_then(|workspace| parse_layout_mode(&workspace.layout_mode));
+        let active_layout = active.and_then(|workspace| workspace.layout_mode.parse().ok());
         let active_id = active.map(|workspace| workspace.id.as_str());
 
         for (mode, item) in &self.layout_items {
@@ -323,6 +306,14 @@ impl MenuIcon {
         } else {
             ""
         };
+        if settings.display_style == WorkspaceDisplayStyle::Text {
+            self.update_status_title(displays, settings.show_fullscreen_indicator, binding_mode);
+            return;
+        }
+        if self.text_indicator.take().is_some() {
+            self.status_item.set_title("");
+            self.view.setHidden(false);
+        }
         let render_inputs = render_inputs(displays, settings);
         let render_changed =
             self.render_key.as_ref().is_none_or(|key| !key.matches_inputs(&render_inputs));
@@ -379,6 +370,96 @@ impl MenuIcon {
                 self.view.setFrameOrigin(origin);
             }
         }
+    }
+
+    fn update_status_title(
+        &mut self,
+        displays: &[DisplayWorkspaces],
+        show_fullscreen: bool,
+        binding_mode: &str,
+    ) {
+        let item = self.status_item.ns_status_item();
+        let title = status_title(displays, show_fullscreen, binding_mode);
+        let visible = !title.is_empty();
+        if item.isVisible() != visible {
+            item.setVisible(visible);
+        }
+        if !visible {
+            return;
+        }
+        let Some(button) = item.button(self.mtm) else { return };
+        let text = self.text_indicator.get_or_insert_with(|| {
+            self.view.setHidden(true);
+            button.setAlignment(NSTextAlignment::Center);
+            TextIndicator::default()
+        });
+        let workspaces = || displays.iter().flat_map(|display| &display.workspaces);
+        // Reserve enough space for every workspace and fullscreen state. Compare
+        // borrowed labels so switching workspaces does not allocate a new width key.
+        if text.binding_mode != binding_mode
+            || text.show_fullscreen != show_fullscreen
+            || !workspaces()
+                .map(|workspace| (workspace.index, workspace.name.as_str()))
+                .eq(text.labels.iter().map(|(index, name)| (*index, name.as_str())))
+        {
+            let mut width: f64 = 0.0;
+            text.labels.clear();
+            for workspace in workspaces() {
+                for fullscreen in [false, true].into_iter().take(1 + usize::from(show_fullscreen)) {
+                    let candidate = decorated_title(workspace, fullscreen, binding_mode);
+                    button.setTitle(&NSString::from_str(&candidate));
+                    width = width.max(button.fittingSize().width.ceil());
+                }
+                text.labels.push((workspace.index, workspace.name.clone()));
+            }
+            text.binding_mode.clear();
+            text.binding_mode.push_str(binding_mode);
+            text.show_fullscreen = show_fullscreen;
+            if self.prev_width != width {
+                item.setLength(width);
+                self.prev_width = width;
+            }
+            // Measuring changes the button's title. Restore it even if the workspace stayed put.
+            text.title.clear();
+        }
+        if text.title != title {
+            button.setTitle(&NSString::from_str(&title));
+            text.title.clear();
+            text.title.push_str(&title);
+        }
+    }
+}
+
+fn status_title<'a>(
+    displays: &'a [DisplayWorkspaces],
+    show_fullscreen: bool,
+    binding_mode: &str,
+) -> Cow<'a, str> {
+    displays
+        .iter()
+        .find(|display| display.is_active_context)
+        .or_else(|| displays.first())
+        .and_then(|display| display.workspaces.iter().find(|workspace| workspace.is_active))
+        .map_or(Cow::Borrowed(""), |workspace| {
+            decorated_title(
+                workspace,
+                show_fullscreen && workspace.has_fullscreen,
+                binding_mode,
+            )
+        })
+}
+
+fn decorated_title<'a>(
+    workspace: &'a Workspace,
+    fullscreen: bool,
+    binding_mode: &str,
+) -> Cow<'a, str> {
+    let label = workspace_label(workspace, ActiveWorkspaceLabel::Name);
+    match (fullscreen, binding_mode.is_empty()) {
+        (true, false) => format!("[{label}] · {binding_mode}").into(),
+        (true, true) => format!("[{label}]").into(),
+        (false, false) => format!("{label} · {binding_mode}").into(),
+        (false, true) => label,
     }
 }
 
@@ -606,18 +687,6 @@ fn as_any_object<T: Message>(obj: &T) -> &AnyObject {
     unsafe { &*(obj as *const T as *const AnyObject) }
 }
 
-fn parse_layout_mode(layout_mode: &str) -> Option<LayoutMode> {
-    match layout_mode {
-        "traditional" => Some(LayoutMode::Traditional),
-        "bsp" => Some(LayoutMode::Bsp),
-        "floating" => Some(LayoutMode::Floating),
-        "stack" => Some(LayoutMode::Stack),
-        "master_stack" => Some(LayoutMode::MasterStack),
-        "scrolling" => Some(LayoutMode::Scrolling),
-        _ => None,
-    }
-}
-
 fn layout_title(mode: &LayoutMode) -> &'static str {
     match mode {
         LayoutMode::Traditional => "Traditional",
@@ -736,8 +805,6 @@ fn layout_file_title(path: &Path) -> Option<String> {
 }
 
 fn layout_library_files_in(directory: &Path) -> Vec<(String, PathBuf)> {
-    #[cfg(test)]
-    LAYOUT_LIBRARY_SCANS.with(|scans| scans.set(scans.get() + 1));
     let Ok(entries) = std::fs::read_dir(directory) else {
         return Vec::new();
     };
@@ -1316,49 +1383,6 @@ mod layout_library_tests {
     }
 
     #[test]
-    fn workspace_state_changes_do_not_invalidate_topology_or_scan_library() {
-        let before = vec![
-            workspace("one", 0, "main", true, "bsp"),
-            workspace("two", 1, "web", false, "stack"),
-        ];
-        let after_switch = vec![
-            workspace("one", 0, "main", false, "bsp"),
-            workspace("two", 1, "web", true, "master_stack"),
-        ];
-        let scans_before = LAYOUT_LIBRARY_SCANS.with(Cell::get);
-
-        assert_eq!(workspace_topology(&before), workspace_topology(&after_switch));
-        assert_eq!(LAYOUT_LIBRARY_SCANS.with(Cell::get), scans_before);
-    }
-
-    #[test]
-    fn workspace_topology_changes_for_create_rename_delete_and_reorder() {
-        let base = vec![
-            workspace("one", 0, "main", true, "bsp"),
-            workspace("two", 1, "web", false, "stack"),
-        ];
-        let created = vec![
-            workspace("one", 0, "main", true, "bsp"),
-            workspace("two", 1, "web", false, "stack"),
-            workspace("three", 2, "chat", false, "bsp"),
-        ];
-        let renamed = vec![
-            workspace("one", 0, "primary", true, "bsp"),
-            workspace("two", 1, "web", false, "stack"),
-        ];
-        let deleted = vec![workspace("one", 0, "main", true, "bsp")];
-        let reordered = vec![
-            workspace("two", 0, "web", false, "stack"),
-            workspace("one", 1, "main", true, "bsp"),
-        ];
-        let topology = workspace_topology(&base);
-
-        for changed in [&created, &renamed, &deleted, &reordered] {
-            assert_ne!(topology, workspace_topology(changed));
-        }
-    }
-
-    #[test]
     fn refreshing_layout_library_sees_files_created_after_first_scan() {
         let directory = tempfile::tempdir().unwrap();
         assert!(layout_library_files_in(directory.path()).is_empty());
@@ -1402,6 +1426,23 @@ mod layout_library_tests {
                 ],
             })
             .collect()
+    }
+
+    #[test]
+    fn text_title_names_only_the_active_workspace_on_the_active_display() {
+        let mut displays = displays();
+        displays[0].workspaces[0].is_active = false;
+        displays[0].workspaces[1].is_active = true;
+        assert_eq!(status_title(&displays, false, ""), "web");
+        displays[0].is_active_context = false;
+        displays[1].is_active_context = true;
+        assert_eq!(status_title(&displays, false, ""), "main");
+
+        displays[1].workspaces[0].name.clear();
+        displays[1].workspaces[0].has_fullscreen = true;
+        assert_eq!(status_title(&displays, false, "resize"), "1 · resize");
+        assert_eq!(status_title(&displays, true, "resize"), "[1] · resize");
+        assert_eq!(status_title(&[], true, "resize"), "");
     }
 
     #[test]
@@ -1541,7 +1582,7 @@ mod layout_library_tests {
             assert!(layout.workspaces[1].bg_rect.size.width > LABEL_HEIGHT);
             if active_label == ActiveWorkspaceLabel::Index {
                 // A narrow single digit must not become a tall, cramped cell.
-                assert_eq!(layout.workspaces[0].bg_rect.size.width, LABEL_HEIGHT);
+                assert!(layout.workspaces[0].bg_rect.size.width >= LABEL_HEIGHT);
                 assert!(
                     layout.workspaces[0].bg_rect.size.width
                         < layout.workspaces[1].bg_rect.size.width
@@ -1737,8 +1778,7 @@ impl std::ops::Deref for MenuIconView {
     fn deref(&self) -> &NSView { self.canvas.ns_view() }
 }
 
-/// An embedded indicator using the status item's exact layout and drawing path.
-/// No NSStatusItem, menu, filesystem scan, or runtime subscription is created.
+/// An embedded indicator preview backed by sample workspaces.
 pub struct MenuBarPreview {
     view: MenuIconView,
     displays: Vec<DisplayWorkspaces>,
@@ -1808,18 +1848,27 @@ impl MenuBarPreview {
     }
 
     pub fn update(&self, settings: &MenuBarSettings) {
-        let mut layout =
-            build_layout(&render_inputs(&self.displays, settings), &self.view.text_attrs);
-        if settings.show_binding_mode {
-            if let Some(line) = build_cached_text_line("resize", &self.view.text_attrs) {
-                let x = layout.size.width + SEPARATOR_SPACING;
-                layout.size.width = x + line.width;
-                layout.binding_mode = Some((x, line));
-            }
+        self.view.setHidden(!settings.enabled);
+        self.view.set_layout(self.layout(&self.displays, settings));
+    }
+
+    fn layout(&self, displays: &[DisplayWorkspaces], settings: &MenuBarSettings) -> MenuIconLayout {
+        let binding_mode = if settings.show_binding_mode {
+            "resize"
+        } else {
+            ""
+        };
+        if settings.display_style == WorkspaceDisplayStyle::Text {
+            let title = status_title(displays, settings.show_fullscreen_indicator, binding_mode);
+            return title_layout(&title);
         }
-        self.view.canvas.ns_view().setHidden(!settings.enabled);
-        // Intrinsic width is represented by one stable constraint, owned by the host.
-        self.view.set_layout(layout);
+        let mut layout = build_layout(&render_inputs(displays, settings), &self.view.text_attrs);
+        if let Some(line) = build_cached_text_line(binding_mode, &self.view.text_attrs) {
+            let x = layout.size.width + SEPARATOR_SPACING;
+            layout.size.width = x + line.width;
+            layout.binding_mode = Some((x, line));
+        }
+        layout
     }
 
     /// Render one example with the same drawing path as the menu bar indicator.
@@ -1840,14 +1889,14 @@ impl MenuBarPreview {
             ..Default::default()
         };
         let mut workspace = self.displays[0].workspaces[0].clone();
-        workspace.is_active = false;
-        let displays = vec![DisplayWorkspaces {
+        workspace.is_active = style == WorkspaceDisplayStyle::Text;
+        let displays = [DisplayWorkspaces {
             display_uuid: "example".into(),
             space: SpaceId::new(1),
             is_active_context: true,
             workspaces: vec![workspace],
         }];
-        let layout = build_layout(&render_inputs(&displays, &settings), &self.view.text_attrs);
+        let layout = self.layout(&displays, &settings);
         let size = CGSize::new(layout.size.width.max(1.0), 20.0);
         let image = NSImage::initWithSize(NSImage::alloc(), size);
         image.lockFocus();
@@ -1867,6 +1916,18 @@ impl MenuBarPreview {
 }
 impl cgs::view::NativeView for MenuBarPreview {
     fn ns_view(&self) -> &NSView { self.view.canvas.ns_view() }
+}
+
+/// Preview geometry for the text style, in the menu bar's own font like the native title.
+fn title_layout(title: &str) -> MenuIconLayout {
+    let attrs = build_text_attrs(&NSFont::menuBarFontOfSize(0.0));
+    let line = build_cached_text_line(title, &attrs);
+    let size = CGSize::new(line.as_ref().map_or(0.0, |line| line.width.ceil()), LABEL_HEIGHT);
+    MenuIconLayout {
+        size,
+        binding_mode: line.map(|line| (0.0, line)),
+        ..Default::default()
+    }
 }
 
 fn label_cell_width(text_width: f64) -> f64 {

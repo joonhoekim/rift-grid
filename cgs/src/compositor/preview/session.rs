@@ -8,7 +8,7 @@ use std::time::Instant;
 use objc2::MainThreadMarker;
 
 use super::capture::{Captures, Frame};
-use super::{PreviewError, PreviewResult, PreviewSource, PreviewStats, SourceStatus, Wake};
+use super::{PreviewError, PreviewResult, PreviewSource, PreviewStats, SourceStatus, Wake, WarmPreviewSize};
 
 /// An immutable retained capture sample for a Core Animation preview.
 /// No Metal texture is created when acquiring or displaying this handle.
@@ -45,7 +45,7 @@ impl PreviewCaptureSession {
         }
         let wake = Wake::new(wake);
         Ok(Self {
-            captures: Captures::new(wake.clone()),
+            captures: Captures::new(wake.clone(), true),
             sources: Vec::new(),
             wake,
             _owner: PhantomData,
@@ -97,6 +97,19 @@ impl PreviewCaptureSession {
         let mut stats = PreviewStats::default();
         self.captures.stats(&mut stats);
         stats
+    }
+
+    /// Stop capture and asynchronously compact parked thumbnails to NV12 at
+    /// the host's requested opening size, bounded by the existing pixels.
+    pub fn park(&mut self, sizes: impl Iterator<Item = WarmPreviewSize>) {
+        self.captures.park(sizes);
+        self.sources.clear();
+    }
+
+    /// Request process-wide malloc pressure relief after parked thumbnails finish compacting.
+    /// Make one request after parking all displays and releasing their presentation layers.
+    pub fn relieve_memory_after_parking(_mtm: MainThreadMarker) {
+        super::capture::relieve_memory_after_parking();
     }
 
     pub fn clear(&mut self) {

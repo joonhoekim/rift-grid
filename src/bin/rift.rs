@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::process;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use objc2::MainThreadMarker;
@@ -173,11 +174,29 @@ Enable it in System Settings > Desktop & Dock (Mission Control) and restart Rift
     rift_wm::sys::hotkey::refresh_virtual_keymap(mtm);
 
     let config_path = opt.config.clone().unwrap_or_else(|| config_file());
-    let mut config = if config_path.exists() {
-        Config::read(&config_path).unwrap()
-    } else {
-        Config::default()
+    let mut config = match Config::read(&config_path) {
+        Ok(config) => config,
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                && opt.config.is_none() =>
+        {
+            Config::default()
+        }
+        Err(error) => {
+            eprintln!("Could not read {}: {error}", config_path.display());
+            process::exit(1);
+        }
     };
+    let issues = config.validate();
+    if !issues.is_empty() {
+        eprintln!("Invalid configuration in {}:", config_path.display());
+        for issue in issues {
+            eprintln!("  {issue}");
+        }
+        process::exit(1);
+    }
     config.settings.animate &= !opt.no_animate;
     config.settings.default_disable |= opt.default_disable;
 
@@ -284,9 +303,10 @@ Enable it in System Settings > Desktop & Dock (Mission Control) and restart Rift
         }
     });
 
+    let actor_config = Arc::new(config.clone());
     let wm_config = wm_controller::Config {
         restore_file: restore_file(),
-        config: config.clone(),
+        config: actor_config.clone(),
     };
     let (_mc_native_tx, mc_native_rx) = rift_wm::actor::channel();
     let (wm_controller, wm_controller_sender) = WmController::new(
@@ -341,7 +361,7 @@ Enable it in System Settings > Desktop & Dock (Mission Control) and restart Rift
     let process_actor = ProcessActor::new(wm_controller_sender.clone(), spaces_tx);
 
     let menu = Menu::new(
-        config.clone(),
+        actor_config,
         menu_rx,
         events_tx.clone(),
         config_tx.clone(),
@@ -349,7 +369,7 @@ Enable it in System Settings > Desktop & Dock (Mission Control) and restart Rift
         config_path.clone(),
     );
     let stack_line = StackLine::new(
-        config.clone(),
+        config.settings.ui.stack_line.clone(),
         stack_line_rx,
         stack_line_tx.clone(),
         mtm,

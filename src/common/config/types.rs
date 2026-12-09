@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use regex::RegexBuilder;
 use rift_protocol::names::DIR_NAME;
@@ -74,12 +75,26 @@ pub struct VirtualWorkspaceSettings {
     #[setting(label = "Preserve workspace focus", aliases = "remember active focus")]
     pub preserve_focus_per_workspace: bool,
     #[serde(default)]
+    /// Bring windows to the active workspace when restoring them or showing a hidden app.
+    #[setting(
+        label = "Restore windows to active workspace",
+        aliases = "unminimize deminiaturize dock"
+    )]
+    pub restore_windows_to_active_workspace: bool,
+    #[serde(default)]
     /// Return to the previous workspace when the active workspace is selected again.
     #[setting(
         label = "Switch back when selecting active workspace",
         aliases = "back and forth previous desktop"
     )]
     pub workspace_auto_back_and_forth: bool,
+    #[serde(default)]
+    /// After closing the last window on the active workspace, return to the previous workspace if it has windows.
+    #[setting(
+        label = "Switch back after closing the last window",
+        aliases = "close last window previous desktop"
+    )]
+    pub switch_back_when_empty: bool,
     #[serde(default, alias = "prevent_wrapping_around")]
     /// Stop workspace navigation at the first and last workspace.
     #[setting(label = "Prevent wrapping", aliases = "cycle last first workspace")]
@@ -155,9 +170,9 @@ pub struct AppWorkspaceRule {
     /// and `(1, 1)` is the bottom-right of the available screen area.
     #[setting(custom)]
     pub position: Option<AppRulePosition>,
-    /// Preferred window size in logical pixels.
+    /// Numeric dimensions resize in logical points. Comparison strings match the initial size.
     #[setting(custom)]
-    pub size: Option<AppRuleSize>,
+    pub size: Option<AppRuleDimensions>,
     /// Focus the window after applying this rule, switching virtual workspaces if needed.
     #[serde(default)]
     #[setting(custom)]
@@ -207,11 +222,125 @@ pub struct AppRulePosition {
     pub y: f64,
 }
 
-#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Copy)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 pub struct AppRuleSize {
     pub w: Option<f64>,
     pub h: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Copy, Default)]
+#[serde(deny_unknown_fields)]
+pub struct AppRuleDimensions {
+    pub w: Option<RuleDimension>,
+    pub h: Option<RuleDimension>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Copy)]
+#[serde(
+    untagged,
+    expecting = "a resize number or a size comparison (=, <, >, <=, >=) with a finite positive threshold"
+)]
+pub enum RuleDimension {
+    Resize(f64),
+    Match(DimensionComparison),
+}
+
+impl AppRuleDimensions {
+    pub fn comparisons(self) -> [Option<DimensionComparison>; 2] {
+        [self.w, self.h].map(|dimension| dimension.and_then(RuleDimension::comparison))
+    }
+
+    pub fn resize(self) -> Option<AppRuleSize> {
+        let [w, h] = [self.w, self.h].map(|dimension| match dimension {
+            Some(RuleDimension::Resize(value)) => Some(value),
+            _ => None,
+        });
+        w.or(h).map(|_| AppRuleSize { w, h })
+    }
+}
+
+impl RuleDimension {
+    pub fn comparison(self) -> Option<DimensionComparison> {
+        let Self::Match(value) = self else { return None };
+        Some(value)
+    }
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    strum::EnumIter,
+    strum::EnumString,
+    strum::IntoStaticStr,
+)]
+pub enum DimensionOperator {
+    #[strum(serialize = "<")]
+    Less,
+    #[strum(serialize = "<=")]
+    LessEqual,
+    #[strum(serialize = "=")]
+    Equal,
+    #[strum(serialize = ">=")]
+    GreaterEqual,
+    #[strum(serialize = ">")]
+    Greater,
+}
+
+#[derive(SerializeDisplay, DeserializeFromStr, Debug, Clone, Copy, PartialEq)]
+pub struct DimensionComparison {
+    pub operator: DimensionOperator,
+    threshold: f64,
+}
+
+impl DimensionComparison {
+    pub fn new(operator: DimensionOperator, threshold: f64) -> Result<Self, &'static str> {
+        if threshold.is_finite() && threshold > 0.0 {
+            Ok(Self { operator, threshold })
+        } else {
+            Err("Size comparison threshold must be a finite positive number")
+        }
+    }
+
+    pub fn threshold(self) -> f64 { self.threshold }
+
+    pub(crate) fn matches(self, observed: f64) -> bool {
+        match self.operator {
+            DimensionOperator::Less => observed < self.threshold,
+            DimensionOperator::LessEqual => observed <= self.threshold,
+            DimensionOperator::Equal => observed == self.threshold,
+            DimensionOperator::GreaterEqual => observed >= self.threshold,
+            DimensionOperator::Greater => observed > self.threshold,
+        }
+    }
+}
+
+impl std::str::FromStr for DimensionComparison {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let text = text.trim_start();
+        let threshold = text.trim_start_matches(['<', '=', '>']);
+        let operator = text[..text.len() - threshold.len()]
+            .parse()
+            .map_err(|_| "Size comparison must start with =, <, >, <=, or >=")?;
+        Self::new(
+            operator,
+            threshold
+                .trim()
+                .parse()
+                .map_err(|_| "Size comparison threshold must be a finite positive number")?,
+        )
+    }
+}
+
+impl std::fmt::Display for DimensionComparison {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}{}", <&str>::from(self.operator), self.threshold)
+    }
 }
 
 impl Default for VirtualWorkspaceSettings {
@@ -222,7 +351,9 @@ impl Default for VirtualWorkspaceSettings {
             default_workspace_count: default_workspace_count(),
             auto_assign_windows: true,
             preserve_focus_per_workspace: true,
+            restore_windows_to_active_workspace: false,
             workspace_auto_back_and_forth: false,
+            switch_back_when_empty: false,
             prevent_wrapping: false,
             workspace_names: default_workspace_names(),
             default_workspace: 0,
@@ -320,6 +451,9 @@ impl VirtualWorkspaceSettings {
         let mut seen_matchers: crate::common::collections::HashMap<_, usize> = Default::default();
 
         for (index, rule) in self.app_rules.iter().enumerate() {
+            let size = rule.size.unwrap_or_default();
+            let comparisons = size.comparisons();
+            let resize = size.resize();
             fn field(value: &Option<String>) -> Option<&str> {
                 value.as_deref().filter(|v| !v.is_empty())
             }
@@ -331,6 +465,7 @@ impl VirtualWorkspaceSettings {
                 field(&rule.ax_role).map(str::to_owned),
                 field(&rule.ax_subrole).map(str::to_owned),
                 rule.window_tags,
+                comparisons.map(|value| value.map(|c| (c.operator, c.threshold.to_bits()))),
             );
             let first = *seen_matchers.entry(matcher).or_insert(index);
             if first != index {
@@ -353,9 +488,10 @@ impl VirtualWorkspaceSettings {
                 && rule.ax_role.is_none()
                 && rule.ax_subrole.is_none()
                 && rule.window_tags.is_none()
+                && comparisons == [None, None]
             {
                 issues.push(format!(
-                    "App rule {} needs at least one matching condition (application, title, Accessibility role, or raw window tags)",
+                    "App rule {} needs at least one matching condition (application, title, Accessibility role, raw window tags, or size)",
                     index
                 ));
             }
@@ -397,9 +533,9 @@ impl VirtualWorkspaceSettings {
                         index
                     ));
                 }
-                if size.w.is_some_and(|value| !value.is_finite() || value <= 0.0)
-                    || size.h.is_some_and(|value| !value.is_finite() || value <= 0.0)
-                {
+                if resize.is_some_and(|resize| {
+                    [resize.w, resize.h].into_iter().flatten().any(|v| !v.is_finite() || v <= 0.0)
+                }) {
                     issues.push(format!(
                         "App rule {} size dimensions must be finite positive values",
                         index
@@ -433,7 +569,7 @@ impl VirtualWorkspaceSettings {
                 && (rule.workspace.is_some()
                     || rule.floating
                     || rule.position.is_some()
-                    || rule.size.is_some()
+                    || resize.is_some()
                     || rule.focus)
             {
                 issues.push(format!(
@@ -510,25 +646,23 @@ pub struct Settings {
     #[setting(ignore)]
     pub animation_duration: f64,
     #[serde(default = "default_animation_fps")]
-    /// Maximum number of frames per second during a window animation.
-    // #[setting(
-    //     label = "Frame rate",
-    //     group = "general",
-    //     enabled_by = "animate",
-    //     aliases = "animation fps performance"
-    // )]
-    #[setting(ignore)]
+    /// Maximum window animation frame rate. Zero follows the display.
+    #[setting(
+        label = "Frame rate limit (0 = automatic)",
+        group = "general",
+        enabled_by = "animate",
+        aliases = "animation fps performance"
+    )]
     pub animation_fps: f64,
     #[serde(default)]
     /// The timing curve used for window animations.
-    // #[setting(
-    //     label = "Animation easing",
-    //     group = "general",
-    //     choices,
-    //     enabled_by = "animate",
-    //     aliases = "transition curve"
-    // )]
-    #[setting(ignore)]
+    #[setting(
+        label = "Animation easing",
+        group = "general",
+        choices,
+        enabled_by = "animate",
+        aliases = "transition curve"
+    )]
     pub animation_easing: AnimationEasing,
     #[serde(default = "yes")]
     /// Start Rift with automatic tiling turned off.
@@ -574,6 +708,14 @@ pub struct Settings {
     #[serde(default)]
     #[setting(ignore)]
     pub focus_follows_mouse_disable_hotkey: Option<HotkeySpec>,
+    /// Follow app activation and same-app window focus to another workspace.
+    #[serde(default = "yes")]
+    #[setting(
+        label = "Switch workspace on app activation",
+        group = "advanced",
+        aliases = "auto switch workspace activation follow focus"
+    )]
+    pub auto_switch_workspace_on_activation: bool,
     /// Apps that should not trigger automatic workspace switching when activated.
     /// List of bundle identifiers (e.g., "com.apple.Spotlight") that often
     /// inappropriately steal focus and shouldn't cause workspace switches.
@@ -753,6 +895,9 @@ pub enum MouseAction {
     #[default]
     #[setting(label = "Move window")]
     Move,
+    /// Resize a window using the edges nearest the start of the drag.
+    #[setting(label = "Resize window")]
+    Resize,
 }
 
 /// Action used when a tiled window is released in another tile's center zone.
@@ -790,7 +935,7 @@ pub struct DragDropSettings {
     #[setting(label = "Primary button", choices, order = 2)]
     pub action1: MouseAction,
     /// Right-button action while the configured modifier is held.
-    #[serde(default = "default_mouse_action_none")]
+    #[serde(default = "default_mouse_action_resize")]
     #[setting(label = "Secondary button", choices, order = 3)]
     pub action2: MouseAction,
     /// Center-zone action for tiled move drops.
@@ -816,7 +961,7 @@ impl Default for DragDropSettings {
             haptics_enabled: true,
             modifier: MouseModifier::Fn,
             action1: MouseAction::Move,
-            action2: MouseAction::None,
+            action2: default_mouse_action_resize(),
             drop_action: MouseDropAction::Swap,
             drop_zone_fraction: default_drop_zone_fraction(),
             preview: true,
@@ -846,6 +991,9 @@ pub enum WorkspaceDisplayStyle {
     #[default]
     Layout,
     Label,
+    /// Plain text naming only the current workspace on the active display.
+    /// Unnamed workspaces use their index.
+    Text,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone, ConfigSchema)]
@@ -865,7 +1013,7 @@ pub struct MenuBarSettings {
     pub show_binding_mode: bool,
     #[serde(default)]
     /// Only show workspaces from the display currently hosting the active menu bar.
-    #[setting(label = "Only show current display", enabled_by = "enabled")]
+    #[setting(label = "Only show current display")]
     pub current_display_only: bool,
     #[serde(default)]
     /// Choose whether to show all workspaces or only the active one.
@@ -876,11 +1024,11 @@ pub struct MenuBarSettings {
     #[setting(label = "Workspace labels", choices, enabled_by = "enabled")]
     pub active_label: ActiveWorkspaceLabel,
     #[serde(default)]
-    /// Show workspace labels or layout indicators.
+    /// Show workspace layouts, labels, or just the current workspace as text.
     #[setting(label = "Display style", choices, enabled_by = "enabled")]
     pub display_style: WorkspaceDisplayStyle,
     #[serde(default)]
-    /// Wrap workspace labels or layout indicators in brackets when a window is fullscreen.
+    /// Wrap a fullscreen workspace indicator in brackets.
     #[setting(label = "Show fullscreen indicator", enabled_by = "enabled")]
     pub show_fullscreen_indicator: bool,
     #[serde(default = "default_layout_folder")]
@@ -1105,6 +1253,10 @@ pub struct MissionControlSettings {
         enabled_by = "enabled"
     )]
     pub activate_on_hotkey_release: bool,
+    /// Stop directional window selection at the first and last windows in Overview.
+    #[serde(default)]
+    #[setting(label = "Stop at first and last window", enabled_by = "enabled")]
+    pub prevent_wrapping: bool,
     /// Include workspaces without windows in Overview.
     #[serde(default = "yes")]
     #[setting(label = "Show empty workspaces", enabled_by = "enabled")]
@@ -1166,7 +1318,7 @@ fn default_mission_control_fade_duration_ms() -> f64 { 180.0 }
 
 fn default_drop_zone_fraction() -> f64 { 0.25 }
 
-fn default_mouse_action_none() -> MouseAction { MouseAction::None }
+fn default_mouse_action_resize() -> MouseAction { MouseAction::Resize }
 
 fn default_master_stack_ratio() -> f64 { 0.6 }
 
@@ -1242,6 +1394,10 @@ impl Default for TraditionalLayoutSettings {
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Default, ConfigSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BspLayoutSettings {
+    /// Split along the longer side of the current tile.
+    #[serde(default)]
+    #[setting(label = "Split along the longer side")]
+    pub split_by_aspect_ratio: bool,
     #[serde(flatten)]
     #[setting(ignore)]
     pub base: BaseLayoutSettings,
@@ -1261,6 +1417,10 @@ pub struct LayoutSettings {
     #[serde(default)]
     #[setting(label = "Default layout", choices)]
     pub mode: LayoutMode,
+    /// Exit fullscreen on the selected window when moving focus directionally.
+    #[serde(default)]
+    #[setting(ignore)]
+    pub exit_fullscreen_on_move_focus: bool,
     /// Traditional layout configuration
     #[serde(default)]
     #[setting(ignore)]
@@ -1624,16 +1784,19 @@ impl Settings {
     pub fn validate(&self) -> Vec<String> {
         let mut issues = Vec::new();
 
-        if self.animation_duration < 0.0 {
+        if !valid_presentation_duration(self.animation_duration) {
             issues.push(format!(
-                "animation_duration must be non-negative, got {}",
+                "animation_duration must be finite, non-negative and representable, got {}",
                 self.animation_duration
             ));
         }
 
-        if self.animation_fps <= 0.0 {
+        if self.animation_fps != 0.0
+            && (!self.animation_fps.is_finite()
+                || !valid_presentation_duration(self.animation_fps.recip()))
+        {
             issues.push(format!(
-                "animation_fps must be positive, got {}",
+                "animation_fps must be zero or a finite rate with a representable interval, got {}",
                 self.animation_fps
             ));
         }
@@ -1892,7 +2055,15 @@ fn default_master_stack_new_window_placement() -> MasterStackNewWindowPlacement 
 
 fn default_animation_duration() -> f64 { 0.3 }
 
-fn default_animation_fps() -> f64 { 100.0 }
+fn valid_presentation_duration(seconds: f64) -> bool {
+    Duration::try_from_secs_f64(seconds)
+        .ok()
+        .and_then(|duration| duration.checked_mul(2))
+        .and_then(|duration| std::time::Instant::now().checked_add(duration))
+        .is_some()
+}
+
+fn default_animation_fps() -> f64 { 0.0 }
 
 fn default_layout_folder() -> PathBuf { PathBuf::from("~/.config/rift-grid/layouts") }
 

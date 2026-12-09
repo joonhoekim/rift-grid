@@ -2,6 +2,7 @@
 //! compositor and the `switcher` built on it.
 
 mod backdrop;
+mod cover;
 mod layer;
 mod private;
 pub use private::G_CONNECTION;
@@ -11,8 +12,9 @@ mod window;
 pub use backdrop::backdrop_blur;
 use backdrop::blur_filters;
 pub(crate) use backdrop::{progressive_backdrop, backdrop_scale};
+pub use cover::{CoverPainter, OpaqueCover};
 pub use layer::{
-    LayerTransaction, release_layer_tree, render_layer_to_cgs_window, with_disabled_actions,
+    LayerTransaction, LayerWindow, release_layer_tree, render_layer_to_cgs_window, with_disabled_actions,
 };
 pub use surface::WindowSurface;
 pub use transaction::WindowTransaction;

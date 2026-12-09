@@ -1,5 +1,7 @@
+use objc2_core_foundation::CGRect;
 pub use rift_protocol::{DisplaySelector, ReactorCommand};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use crate::actor::app::{AppInfo, AppThreadHandle, WindowId, pid_t};
 use crate::common::log::MetricsCommand;
@@ -8,12 +10,7 @@ use crate::model::WindowStore;
 use crate::sys::app::WindowInfo;
 use crate::sys::screen::SpaceId;
 
-/// All mutable domain state is owned by the reactor thread.
-///
-/// Workspace topology is still carried by the layout coordinator during this
-/// migration, but window identity, native-space observations, and workspace
-/// assignments have one explicit owner here. Cross-store operations receive
-/// this store by reference instead of retaining an alias to it.
+/// Compatibility container for Rust callers. Reactor owns its `WindowStore` directly.
 #[derive(Debug, Default)]
 pub struct RiftState {
     pub windows: WindowStore,
@@ -134,8 +131,6 @@ impl WindowState {
     }
 }
 
-use thiserror::Error;
-
 #[derive(Debug, Error)]
 pub enum ReactorError {
     #[error("App communication failed: {0}")]
@@ -144,39 +139,4 @@ pub enum ReactorError {
     StackLineCommunicationFailed(
         #[from] tokio::sync::mpsc::error::TrySendError<crate::actor::stack_line::Event>,
     ),
-    #[error("Raise manager communication failed: {0}")]
-    RaiseManagerCommunicationFailed(
-        #[from] tokio::sync::mpsc::error::SendError<crate::actor::raise_manager::Event>,
-    ),
 }
-
-#[cfg(test)]
-mod tests {
-    use rift_protocol::{RestoreScope, RestoreSource};
-
-    use super::*;
-
-    #[test]
-    fn legacy_restore_command_defaults_to_portable_source_policy() {
-        let mut serialized = serde_json::to_value(ReactorCommand::RestoreLayout {
-            path: "layout.ron".into(),
-            scope: RestoreScope::Workspace,
-            source: RestoreSource::CurrentSpace,
-        })
-        .unwrap();
-        serialized
-            .get_mut("restore_layout")
-            .and_then(serde_json::Value::as_object_mut)
-            .unwrap()
-            .remove("source");
-
-        let restored: ReactorCommand = serde_json::from_value(serialized).unwrap();
-
-        assert_eq!(restored, ReactorCommand::RestoreLayout {
-            path: "layout.ron".into(),
-            scope: RestoreScope::Workspace,
-            source: RestoreSource::SavedActiveSpace,
-        });
-    }
-}
-use objc2_core_foundation::CGRect;

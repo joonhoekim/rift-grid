@@ -76,6 +76,13 @@ enum Departing {
     App(pid_t),
 }
 
+/// What took the keyboard for an empty cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Taken {
+    Desktop,
+    Holder,
+}
+
 impl CellFocus {
     /// Rift's fallback for an empty cell: in grid mode the holder takes the
     /// keyboard, elsewhere the desktop, as upstream.
@@ -84,16 +91,16 @@ impl CellFocus {
         engine: &LayoutEngine,
         space: SpaceId,
         screen: &ScreenInfo,
-    ) -> bool {
+    ) -> Option<Taken> {
         let workspaces = engine.workspaces();
         let workspace = workspaces.active_workspace(space);
         let Some(workspace) = workspace.filter(|_| workspaces.grid_enabled()) else {
-            return window_server::focus_desktop_window(screen);
+            return window_server::focus_desktop_window(screen).then_some(Taken::Desktop);
         };
         self.hold = Some(Hold { space, workspace });
         tracing::debug!(?space, ?workspace, "cell focus: the holder takes the empty cell");
         home::send(home::Event::Hold(screen.id.as_u32()));
-        true
+        Some(Taken::Holder)
     }
 }
 
@@ -116,7 +123,7 @@ impl Reactor {
             self.start_guard(departing);
         }
         match *event {
-            Event::WindowServerFocusChanged(window, _) => Before {
+            Event::WindowServerFocusChanged(window, ..) => Before {
                 focus: Some(window),
                 ..Before::default()
             },
@@ -125,7 +132,7 @@ impl Reactor {
             Event::Command(Command::Reactor(ReactorCommand::CloseWindow { window_server_id })) => {
                 Before {
                     close: match window_server_id {
-                        Some(id) => self.state.windows.tracked_window_id(WindowServerId::new(id)),
+                        Some(id) => self.windows.tracked_window_id(WindowServerId::new(id)),
                         None => self.main_window(),
                     },
                     ..Before::default()
@@ -146,9 +153,7 @@ impl Reactor {
             let workspaces = self.layout_manager.layout_engine.workspaces();
             // The display shows another cell, or a window came to this one.
             if workspaces.active_workspace(hold.space) != Some(hold.workspace)
-                || !workspaces
-                    .windows_in_active_workspace(&self.state.windows, hold.space)
-                    .is_empty()
+                || !workspaces.windows_in_active_workspace(&self.windows, hold.space).is_empty()
             {
                 self.end_hold();
             }
@@ -159,7 +164,7 @@ impl Reactor {
         }
         let Some(window) = before.focus else { return };
         if !self.is_off_screen(window) {
-            if self.state.windows.contains_window(window) {
+            if self.windows.contains_window(window) {
                 self.end_hold();
             }
             return;
@@ -210,7 +215,7 @@ impl Reactor {
         match *event {
             // Closed with Cmd+W or its close button, a window gives up the
             // keyboard before AX reports it gone, but it is fading out.
-            Event::WindowServerFocusChanged(target, _) => {
+            Event::WindowServerFocusChanged(target, ..) => {
                 let focused = self.layout_manager.layout_engine.focused_window()?;
                 (focused != target && self.is_off_screen(target) && self.is_fading(focused))
                     .then_some(Departing::Window(focused))
@@ -219,7 +224,7 @@ impl Reactor {
                 Some(Departing::Window(window))
             }
             Event::WindowClosed(wsid) => {
-                self.state.windows.tracked_window_id(wsid).map(Departing::Window)
+                self.windows.tracked_window_id(wsid).map(Departing::Window)
             }
             Event::ApplicationTerminated(pid) | Event::ApplicationThreadTerminated(pid) => {
                 Some(Departing::App(pid))
@@ -255,9 +260,9 @@ impl Reactor {
         let Some(active) = workspaces.active_workspace(space) else {
             return;
         };
-        if workspaces.workspace_for_window(&self.state.windows, space, focused) != Some(active)
+        if workspaces.workspace_for_window(&self.windows, space, focused) != Some(active)
             || workspaces
-                .windows_in_active_workspace(&self.state.windows, space)
+                .windows_in_active_workspace(&self.windows, space)
                 .into_iter()
                 .any(stays)
         {
@@ -282,8 +287,7 @@ impl Reactor {
     /// The window is fading out, as a closing window does: an app's window is
     /// otherwise opaque to WindowServer, however its content is drawn.
     fn is_fading(&self, window: WindowId) -> bool {
-        self.state
-            .windows
+        self.windows
             .window(window)
             .and_then(|window| window.info.sys_id)
             .and_then(window_server::window_alpha)
@@ -292,7 +296,7 @@ impl Reactor {
 
     /// A window rift knows, in a cell its display does not show.
     fn is_off_screen(&self, window: WindowId) -> bool {
-        if !self.state.windows.contains_window(window) {
+        if !self.windows.contains_window(window) {
             return false;
         }
         // A cell's windows not on screen are moved to a corner, maybe of
@@ -305,7 +309,7 @@ impl Reactor {
         };
         let workspaces = self.layout_manager.layout_engine.workspaces();
         match (
-            workspaces.workspace_for_window(&self.state.windows, space, window),
+            workspaces.workspace_for_window(&self.windows, space, window),
             workspaces.active_workspace(space),
         ) {
             (Some(workspace), Some(active)) => workspace != active,
@@ -365,7 +369,7 @@ mod tests {
         reactor.handle_event(Event::ApplicationGloballyActivated(1));
         reactor.handle_event(Event::ApplicationMainWindowChanged(1, Some(first()), Quiet::No));
         reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space(), first()));
-        reactor.handle_event(Event::WindowServerFocusChanged(first(), space()));
+        reactor.handle_event(Event::WindowServerFocusChanged(first(), space(), None));
         apps.simulate_until_quiet(&mut reactor);
         assert_eq!(current(&reactor), active);
         assert_eq!(
@@ -396,7 +400,7 @@ mod tests {
             Some(window),
             Quiet::No,
         ));
-        reactor.handle_event(Event::WindowServerFocusChanged(window, space()));
+        reactor.handle_event(Event::WindowServerFocusChanged(window, space(), None));
         apps.simulate_until_quiet(reactor);
     }
 
@@ -461,7 +465,7 @@ mod tests {
         reactor.handle_event(Event::ApplicationGloballyActivated(3));
         reactor.handle_event(Event::ApplicationMainWindowChanged(3, Some(window), Quiet::No));
         reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space(), window));
-        reactor.handle_event(Event::WindowServerFocusChanged(window, space()));
+        reactor.handle_event(Event::WindowServerFocusChanged(window, space(), None));
         apps.simulate_until_quiet(&mut reactor);
         assert_eq!(current(&reactor), second_grid);
         let wsid = reactor.test_window_server_id(window);
@@ -498,7 +502,7 @@ mod tests {
         ));
         apps.simulate_until_quiet(&mut reactor);
         reactor.handle_event(Event::ApplicationMainWindowChanged(1, Some(window), Quiet::No));
-        reactor.handle_event(Event::WindowServerFocusChanged(window, space()));
+        reactor.handle_event(Event::WindowServerFocusChanged(window, space(), None));
         apps.simulate_until_quiet(&mut reactor);
         assert_eq!(
             reactor.test_workspace_for_window(space(), window),

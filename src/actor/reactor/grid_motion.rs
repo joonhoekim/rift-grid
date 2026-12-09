@@ -127,7 +127,7 @@ impl Reactor {
     pub(super) fn grid_hit_edge(&self) -> bool { self.grid_motion_manager.hit_edge }
 
     fn grid_motion_send(&self) -> impl Fn(Note) + Send + Clone + 'static {
-        let tx = self.communication_manager.events_tx.clone();
+        let tx = self.channels.events_tx.clone();
         move |note| {
             if let Some(tx) = &tx {
                 tx.send(Event::GridMotion(note));
@@ -156,7 +156,7 @@ impl Reactor {
         let Event::Command(Command::Layout(command)) = event else { return None };
         // Captures and timers report back through the reactor's own queue.
         if !(settings.pan || settings.map || settings.edge_glow)
-            || self.communication_manager.events_tx.is_none()
+            || self.channels.events_tx.is_none()
             || !moves_cells(command)
             || !self.layout_manager.layout_engine.workspaces().grid_enabled()
             || self.is_mission_control_active()
@@ -165,9 +165,9 @@ impl Reactor {
         }
         let space = self.command_context_space()?;
         let workspace = self.layout_manager.layout_engine.workspaces().active_workspace(space)?;
-        let windows = self.state.windows.workspace_windows(workspace)
+        let windows = self.windows.workspace_windows(workspace)
             .into_iter()
-            .filter_map(|wid| self.state.windows.window(wid).map(|w| (wid, w.frame_monotonic)))
+            .filter_map(|wid| self.windows.window(wid).map(|w| (wid, w.frame_monotonic)))
             .collect();
         Some(Before { space, workspace, windows })
     }
@@ -196,7 +196,7 @@ impl Reactor {
     /// that the first move after a while slides as well.
     fn grid_motion_prefetch(&mut self, pan: bool) {
         if !pan
-            || self.communication_manager.events_tx.is_none()
+            || self.channels.events_tx.is_none()
             || !self.grid_motion_manager.shareable.wants(CONTENT_AGE)
             || !self.layout_manager.layout_engine.workspaces().grid_enabled()
         {
@@ -289,7 +289,7 @@ impl Reactor {
                 let occupied = per_grid
                     .iter()
                     .map(|&(_, &id)| {
-                        !self.state.windows.workspace_windows(id).is_empty()
+                        !self.windows.workspace_windows(id).is_empty()
                     })
                     .collect();
                 let engine = &self.layout_manager.layout_engine;
@@ -317,7 +317,7 @@ impl Reactor {
         {
             let carried: Vec<_> = windows
                 .into_iter()
-                .filter(|(wid, _)| self.state.windows.workspace_for_window(*wid) == Some(to))
+                .filter(|(wid, _)| self.windows.workspace_for_window(*wid) == Some(to))
                 .collect();
             self.begin_pan(generation, step, to, to_cell, &screen, carried);
         }
@@ -412,7 +412,7 @@ impl Reactor {
             visible.size,
         );
         let sys_id = |reactor: &Self, wid: WindowId| {
-            reactor.state.windows.window(wid).and_then(|w| w.info.sys_id).map(|id| id.as_u32())
+            reactor.windows.window(wid).and_then(|w| w.info.sys_id).map(|id| id.as_u32())
         };
         let mut leave_out: Vec<u32> =
             carried.iter().filter_map(|(wid, _)| sys_id(self, *wid)).collect();
@@ -434,10 +434,10 @@ impl Reactor {
         let mut sizes = HashMap::default();
         let mut waiting = 0;
         let mut unknown = false;
-        let windows = self.state.windows.workspace_windows(to);
+        let windows = self.windows.workspace_windows(to);
         let manager = &self.grid_motion_manager;
         for wid in windows {
-            let Some(window) = self.state.windows.window(wid) else { continue };
+            let Some(window) = self.windows.window(wid) else { continue };
             let Some(id) = window.info.sys_id.map(|id| id.as_u32()) else { continue };
             let size = window.frame_monotonic.size;
             sizes.insert(id, size);
@@ -471,7 +471,7 @@ impl Reactor {
             let held: Vec<_> = carried
                 .iter()
                 .filter_map(|&(wid, before)| {
-                    let id = self.state.windows.window(wid)?.info.sys_id?.as_u32();
+                    let id = self.windows.window(wid)?.info.sys_id?.as_u32();
                     let rx = manager.shareable.capture_window_soon(id, before.size, capture)?;
                     Some((id, before, rx))
                 })
@@ -574,11 +574,11 @@ impl Reactor {
         let captured = |id: Option<u32>, frame: CGRect| {
             id.and_then(|id| sizes.get(&id).copied()).unwrap_or(frame.size)
         };
-        let mut windows: Vec<(bool, CGRect, Option<Image>, CGSize)> = self.state.windows.workspace_windows(pending.workspace)
+        let mut windows: Vec<(bool, CGRect, Option<Image>, CGSize)> = self.windows.workspace_windows(pending.workspace)
             .into_iter()
             .filter(|wid| !pending.carried.iter().any(|(c, _)| c == wid))
             .filter_map(|wid| {
-                let window = self.state.windows.window(wid)?;
+                let window = self.windows.window(wid)?;
                 let id = window.info.sys_id.map(|id| id.as_u32());
                 let image = id.and_then(|id| images.remove(&id)).flatten();
                 let frame = local(window.frame_monotonic);
@@ -595,7 +595,7 @@ impl Reactor {
             .carried
             .iter()
             .filter_map(|(wid, before)| {
-                let window = self.state.windows.window(*wid)?;
+                let window = self.windows.window(*wid)?;
                 let id = window.info.sys_id.map(|id| id.as_u32());
                 let image = id.and_then(|id| images.remove(&id)).flatten();
                 let to = local(window.frame_monotonic);

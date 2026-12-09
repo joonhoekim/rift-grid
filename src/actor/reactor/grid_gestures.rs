@@ -78,7 +78,7 @@ impl Reactor {
 
     /// Step the Overview out a stage, opening it, or back in, leaving it.
     fn grid_overview_step(&mut self, out: bool) {
-        if let Some(wm) = &self.communication_manager.wm_sender {
+        if let Some(wm) = &self.channels.wm_sender {
             wm.send(crate::actor::wm_controller::WmEvent::OverviewStep { out });
         }
     }

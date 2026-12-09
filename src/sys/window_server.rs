@@ -374,6 +374,28 @@ pub struct WindowServerInfo {
     pub min_frame: CGSize,
     #[serde(with = "CGSizeDef")]
     pub max_frame: CGSize,
+    #[serde(default)]
+    pub(crate) attributes: WindowServerAttributes,
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct WindowServerAttributes {
+    pub parent: Option<WindowServerId>,
+    tags: u64,
+}
+
+impl WindowServerAttributes {
+    fn from_query(query: &WindowIterator) -> Self {
+        let parent = query.parent_id();
+        Self {
+            parent: (parent != 0).then(|| WindowServerId::new(parent)),
+            tags: query.tags(),
+        }
+    }
+
+    fn tags(self) -> SLSWindowTags { SLSWindowTags::from_bits_retain(self.tags) }
+
+    pub fn ignores_events(self) -> bool { self.tags().contains(SLSWindowTags::IGNORE_FOR_EVENTS) }
 }
 
 /// Global CG on-screen window snapshot.
@@ -423,16 +445,14 @@ pub fn window_tags(id: WindowServerId) -> Option<u64> {
         .flatten()
 }
 
-pub fn window_parent(id: WindowServerId) -> Option<WindowServerId> {
-    let query = WindowIterator::new(&[id])?;
-    if query.count() == 1 {
-        let p = query.advance()?.parent_id();
-        (p != 0).then(|| WindowServerId::new(p))
-    } else {
-        None
-    }
+/// In tests, only what a test set (see `window_spaces`).
+#[cfg(test)]
+pub fn window_is_sticky(id: WindowServerId) -> bool {
+    TEST_WINDOW_SPACES_OVERRIDE
+        .with(|spaces| spaces.borrow().get(&id.as_u32()).is_some_and(|spaces| spaces.len() > 1))
 }
 
+#[cfg(not(test))]
 pub fn window_is_sticky(id: WindowServerId) -> bool {
     let cf_windows = cf_array_from_ids(&[id]);
     let space_list_ref = unsafe {
@@ -588,6 +608,7 @@ pub fn get_windows(ids: &[WindowServerId]) -> Vec<WindowServerInfo> {
             frame: CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(800.0, 600.0)),
             min_frame: CGSize::ZERO,
             max_frame: CGSize::ZERO,
+            attributes: Default::default(),
         })
         .collect()
 }
@@ -607,8 +628,40 @@ pub fn get_windows(ids: &[WindowServerId]) -> Vec<WindowServerInfo> {
     out
 }
 
-pub fn get_window(id: WindowServerId) -> Option<WindowServerInfo> {
-    get_window_with_transient(id).map(|(info, _)| info)
+pub fn get_window(id: WindowServerId) -> Option<WindowServerInfo> { window_snapshot(id)?.0 }
+
+#[cfg(not(test))]
+pub(crate) fn get_window_frame(id: WindowServerId) -> Option<CGRect> {
+    let mut frame = CGRect::ZERO;
+    let status = unsafe { CGSGetWindowBounds(*G_CONNECTION, id.as_u32(), &mut frame) };
+    (status == 0).then_some(frame)
+}
+
+#[cfg(test)]
+pub(crate) fn get_window_frame(_id: WindowServerId) -> Option<CGRect> { None }
+
+/// The parent and tags are available even when the window is effectively invisible.
+pub(crate) fn window_snapshot(
+    id: WindowServerId,
+) -> Option<(Option<WindowServerInfo>, WindowServerAttributes)> {
+    #[cfg(test)]
+    {
+        let info = get_windows(&[id]).into_iter().next()?;
+        Some((Some(info), info.attributes))
+    }
+    #[cfg(not(test))]
+    {
+        let query = WindowIterator::new(&[id])?;
+        if query.count() != 1 || query.advance().is_none() {
+            return None;
+        }
+        let info = window_info_from_query(&query);
+        let attributes = info.map_or_else(
+            || WindowServerAttributes::from_query(&query),
+            |info| info.attributes,
+        );
+        Some((info, attributes))
+    }
 }
 
 fn get_num(dict: &CFDictionary<CFString, CFType>, key: &'static CFString) -> Option<i64> {
@@ -647,32 +700,47 @@ pub fn focus_desktop_window(screen: &ScreenInfo) -> bool {
 }
 
 #[cfg(test)]
-pub fn focus_desktop_window(_screen: &ScreenInfo) -> bool { false }
+thread_local! {
+    pub(crate) static TEST_DESKTOP_FOCUS_DISPLAYS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    pub(crate) static TEST_DESKTOP_FOCUS_SUCCEEDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub fn focus_desktop_window(screen: &ScreenInfo) -> bool {
+    let Some(display_uuid) = screen.display_uuid_opt() else {
+        return false;
+    };
+    TEST_DESKTOP_FOCUS_DISPLAYS
+        .with(|displays| displays.borrow_mut().push(display_uuid.to_owned()));
+    TEST_DESKTOP_FOCUS_SUCCEEDS.with(std::cell::Cell::get)
+}
 
 #[cfg_attr(test, allow(dead_code))]
 fn window_is_effectively_invisible(alpha: f32, layer: i32) -> bool {
     layer == 0 && alpha <= EFFECTIVELY_INVISIBLE_WINDOW_ALPHA
 }
 
-/// Appearance-only metadata and transient classification from one native query.
-pub(crate) fn get_window_with_transient(id: WindowServerId) -> Option<(WindowServerInfo, bool)> {
+/// Window metadata, transient classification, and tiny-window eligibility from one query.
+pub(crate) fn get_window_appearance(
+    id: WindowServerId,
+    check_tiny: bool,
+) -> Option<(WindowServerInfo, bool, bool)> {
     #[cfg(test)]
     {
-        return get_windows(&[id]).into_iter().next().map(|info| (info, false));
+        return get_window(id).map(|info| (info, false, check_tiny));
     }
     #[cfg(not(test))]
     {
-        let query = WindowIterator::new(&[id])?;
-        if query.count() != 1 || query.advance().is_none() {
-            return None;
-        }
-        Some((
-            window_info_from_query(&query)?,
-            native_window_is_transient(
-                SLSWindowTags::from_bits_retain(query.tags()),
-                query.parent_id(),
-            ),
-        ))
+        let info = get_window(id)?;
+        let tags = info.attributes.tags();
+        let parent = info.attributes.parent.map_or(0, WindowServerId::as_u32);
+        let transient = native_window_is_transient(tags, parent);
+        let tiny_eligible = check_tiny
+            && !transient
+            && parent == 0
+            && tags_match_app_window_role(tags)
+            && !tags.contains(SLSWindowTags::IGNORE_FOR_EVENTS);
+        Some((info, transient, tiny_eligible))
     }
 }
 
@@ -705,6 +773,7 @@ fn window_info_from_query(query: &WindowIterator) -> Option<WindowServerInfo> {
         frame: query.bounds(),
         min_frame,
         max_frame,
+        attributes: WindowServerAttributes::from_query(query),
     })
 }
 
@@ -758,6 +827,10 @@ fn is_ignored_own_window(wid: u32, cid: i32) -> bool {
     !tags.is_some_and(|tags| tags.intersects(SLSWindowTags::DOCUMENT | SLSWindowTags::MODAL))
 }
 
+#[cfg(test)]
+pub fn get_window_at_point(_point: CGPoint) -> Option<WindowServerId> { None }
+
+#[cfg(not(test))]
 pub fn get_window_at_point(mut point: CGPoint) -> Option<WindowServerId> {
     let (mut wid, mut cid) = find_window_at_point(&mut point, None)?;
     while is_ignored_own_window(wid, cid) {
@@ -789,11 +862,14 @@ pub fn is_point_occluded_by_external_window(mut point: CGPoint) -> bool {
     false
 }
 
+/// In tests, only what a test set so results never depend on the live cursor.
+#[cfg(test)]
 pub fn current_cursor_location() -> Result<CGPoint, CGError> {
-    #[cfg(test)]
-    if let Some(point) = TEST_CURSOR_LOCATION_OVERRIDE.with(std::cell::Cell::get) {
-        return Ok(point);
-    }
+    TEST_CURSOR_LOCATION_OVERRIDE.with(std::cell::Cell::get).ok_or(CGError::Failure)
+}
+
+#[cfg(not(test))]
+pub fn current_cursor_location() -> Result<CGPoint, CGError> {
     let mut point = CGPoint::new(0.0, 0.0);
     cg_ok(unsafe { SLSGetCurrentCursorLocation(*G_CONNECTION, &mut point) })?;
     Ok(point)
@@ -1083,6 +1159,14 @@ pub fn space_is_fullscreen(sid: u64) -> bool { unsafe { SLSSpaceGetType(*G_CONNE
 
 // credit: https://github.com/Hammerspoon/hammerspoon/issues/370#issuecomment-545545468
 pub fn make_key_window(pid: pid_t, wsid: WindowServerId) -> Result<(), CGError> {
+    make_key_window_while(pid, wsid, || true)
+}
+
+pub(crate) fn make_key_window_while(
+    pid: pid_t,
+    wsid: WindowServerId,
+    authorized: impl Fn() -> bool,
+) -> Result<(), CGError> {
     #[allow(non_upper_case_globals)]
     const kCPSUserGenerated: u32 = 0x200;
 
@@ -1099,9 +1183,14 @@ pub fn make_key_window(pid: pid_t, wsid: WindowServerId) -> Result<(), CGError> 
     let psn = ProcessSerialNumber::for_pid(pid)?;
 
     unsafe {
-        cg_ok(_SLPSSetFrontProcessWithOptions(&psn, wsid.0, kCPSUserGenerated))?;
-        cg_ok(SLPSPostEventRecordTo(&psn, event1.as_ptr()))?;
-        cg_ok(SLPSPostEventRecordTo(&psn, event2.as_ptr()))?;
+        if authorized() {
+            cg_ok(_SLPSSetFrontProcessWithOptions(&psn, wsid.0, kCPSUserGenerated))?;
+        }
+        if authorized() {
+            cg_ok(SLPSPostEventRecordTo(&psn, event1.as_ptr()))?;
+            // Once the first record is sent, finish the pair even on supersession.
+            cg_ok(SLPSPostEventRecordTo(&psn, event2.as_ptr()))?;
+        }
     }
     Ok(())
 }

@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "cgs"
-version = "0.5.3"
+version = "0.5.10"
 build = "build.rs"
 autolib = false
 autobins = false
@@ -74,6 +74,9 @@ default-features = false
 
 [dependencies.dispatch2]
 version = "0.3.0"
+
+[dependencies.libc]
+version = "0.2"
 
 [dependencies.objc2]
 version = "0.6.2"
@@ -196,6 +199,7 @@ default-features = false
 [dependencies.objc2-core-foundation]
 version = "0.3.2"
 features = [
+    "CFDictionary",
     "CFString",
     "CFNumber",
 ]
@@ -214,6 +218,7 @@ features = [
     "CGPath",
     "CGWindow",
     "CGWindowLevel",
+    "CGDirectDisplay",
 ]
 default-features = false
 
@@ -222,6 +227,7 @@ version = "0.3.2"
 features = [
     "std",
     "CMSampleBuffer",
+    "CMFormatDescription",
     "CMTime",
     "objc2-core-video",
 ]
@@ -231,10 +237,12 @@ default-features = false
 version = "0.3.2"
 features = [
     "std",
+    "CVBase",
     "CVBuffer",
     "CVImageBuffer",
     "CVPixelBuffer",
     "CVPixelBufferIOSurface",
+    "CVReturn",
     "CVHostTime",
     "objc2-io-surface",
 ]
@@ -253,6 +261,8 @@ features = [
     "NSValue",
     "NSKeyValueCoding",
     "NSNotification",
+    "NSOperation",
+    "block2",
     "NSIndexSet",
     "NSURL",
     "NSAttributedString",

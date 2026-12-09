@@ -517,7 +517,7 @@ fn make_views(mtm: MainThreadMarker, controller: &Retained<Controller>) -> Views
     grouping.setBordered(false);
     grouping.setButtonType(objc2_app_kit::NSButtonType::PushOnPushOff);
     // The search box keeps the keyboard when it is clicked.
-    unsafe { grouping.setRefusesFirstResponder(true) };
+    grouping.setRefusesFirstResponder(true);
     grouping.setContentTintColor(Some(&NSColor::labelColor()));
     card.addSubview(&grouping);
 

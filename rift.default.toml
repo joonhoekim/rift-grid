@@ -5,11 +5,12 @@
 # Animations
 # - animate: master switch for all window animations
 # - animation_duration: seconds per animation (>= 0.0, typical 0.15–0.35)
-# - animation_fps: frames per second (0.0 = display refresh rate). 60–120 recommended.
-#   ease_in_circ, ease_out_circ, ease_in_out_circ
+# - animation_fps: maximum frames per second. 0.0 follows each display’s refresh opportunities.
+# - animation_easing: ease_in_out (Rift’s original circular curve), linear, or a curve such as ease_out_cubic.
 animate = false
 animation_duration = 0.3
-animation_fps = 100.0
+animation_fps = 0.0
+animation_easing = "ease_in_out"
 
 # Space activation behavior
 # - If true, spaces start inactive (rift does not manage windows there)
@@ -37,6 +38,10 @@ mouse_hides_on_focus = true
 # e.g. "Fn"; omit or set to null to keep focus-follows-mouse always active
 #focus_follows_mouse_disable_hotkey = "Fn"
 
+# Follow app activation and same-app window focus to another workspace.
+# Disable this to keep the current workspace when focus changes.
+auto_switch_workspace_on_activation = true
+
 # Prevent certain apps from stealing focus/causing workspace switches
 # Provide bundle identifiers (e.g., "com.apple.Spotlight")
 # Examples:
@@ -59,6 +64,8 @@ auto_focus_blacklist = []
 #   RIFT_WINDOW_TITLE          # new title (window_title_changed only)
 #   RIFT_EVENT_JSON            # full JSON payload of the event
 #
+# Quotes group arguments, and paired empty quotes pass an empty argument.
+# An open quote at the end groups the rest of the line.
 # Example (sketchybar integration):
 # run_on_start = [
 #   "rift-cli subscribe cli --event workspace_changed --command sh --args -c --args 'sketchybar --trigger rift_workspace_changed RIFT_WORKSPACE_NAME=\"$RIFT_WORKSPACE_NAME\" RIFT_WORKSPACE_ID=\"$RIFT_WORKSPACE_ID\"'",
@@ -92,6 +99,9 @@ mode = "traditional"
 # This can be overridden per-layout in each layouts respective section.
 window_insertion_point = "next_to_selection"
 
+# Exit fullscreen when directional focus moves to another window.
+exit_fullscreen_on_move_focus = false
+
 # these settings only apply when layout mode == "traditional"
 [settings.layout.traditional]
 # Use Sway-style node normalization when adding windows. This gives a new node the
@@ -99,6 +109,10 @@ window_insertion_point = "next_to_selection"
 equalize_nodes = true
 
 # these settings only apply when layout mode == "master_stack"
+[settings.layout.bsp]
+# Split along the longer side of the selected tile. False alternates by tree depth.
+split_by_aspect_ratio = false
+
 [settings.layout.master_stack]
 # Fraction of space reserved for the master area (0.05..0.95)
 master_ratio = 0.6
@@ -205,6 +219,8 @@ vertical = 0
 # Activate the selected window/workspace after releasing the opening hotkey and all modifiers.
 # Leave false to keep Overview open until a click or Enter.
 activate_on_hotkey_release = false
+# Stop directional window selection at the first and last windows.
+prevent_wrapping = false
 # enable a niri style overview
 enabled = false
 # Include empty workspaces as navigation and drag destinations.
@@ -224,10 +240,10 @@ show_binding_mode = true
 mode = "all"
 # when showing workspaces as labels ("index" or "name"), choose which label to render
 active_label = "index"
-# when displaying workspaces, choose whether to draw the layout preview or a set of labels
-# options are "layout" or "label" (i3-style)
+# options are "layout" (layout previews), "label" (i3-style), or "text" (current workspace only)
+# "text" follows the active menu bar and ignores mode, show_empty, and current_display_only
 display_style = "layout"
-# when display_style = "label", add brackets (e.g. "[2]") when a window is in fullscreen
+# add brackets (e.g. "[2]") around fullscreen workspace indicators
 show_fullscreen_indicator = false
 # .ron files in this folder appear under Layout Files in the menu bar
 layout_folder = "~/.config/rift-grid/layouts"
@@ -268,7 +284,7 @@ distance_pct = 0.08
 # Haptic feedback on swipe
 haptics_enabled = true
 
-# Mouse move and tiled-window drop behavior
+# Modifier mouse actions and tiled-window drop behavior
 [settings.drag_drop]
 # Disable to leave all mouse gestures entirely to macOS and applications.
 enabled = true
@@ -277,9 +293,11 @@ enabled = true
 # match either side. A single modifier works while held, even with others; a combination must
 # be held exactly (Caps Lock is ignored).
 modifier = "fn"
-# Left-button and right-button actions: move.
+# Left-button and right-button actions: move | resize | none.
 # With the modifier held, the action works from anywhere inside a managed window.
+# Resize uses the edges nearest the starting point.
 action1 = "move"
+action2 = "resize"
 # Dropping in the center of another tiled window: swap | stack.
 # Dropping near an edge of another tiled window inserts on that side.
 # Dropping near an edge of the dragged window's vacated tile moves it one step, like move_node,
@@ -311,7 +329,12 @@ enabled = true
 default_workspace_count = 4
 auto_assign_windows = true
 preserve_focus_per_workspace = true
+# Bring windows to the active workspace on the current display when restoring
+# them from the Dock or showing a hidden app instead of where they were minimized/hidden from.
+restore_windows_to_active_workspace = false
 workspace_auto_back_and_forth = false
+# After closing the last window on the active workspace, return to the previous workspace if it has windows.
+switch_back_when_empty = false
 prevent_wrapping = false
 reapply_app_rules_on_title_change = false
 
@@ -362,8 +385,10 @@ workspace_names = [
 #   - floating (boolean): whether matched windows should float by default.
 #   - position ({ x, y }): initial normalized position for floating windows. Values range from
 #     0.0 (top/left) to 1.0 (bottom/right); the window remains freely movable afterward.
-#   - size ({ w, h }): initial size in logical pixels. Either dimension may be omitted. Floating
-#     windows are initially resized; tiled windows receive a one-time resize after insertion.
+#   - size ({ w, h }): dimensions in logical points. Numbers resize once. Comparison strings
+#     (=, <, >, <=, >=) match the window's initial size before Rift arranges it. Either dimension
+#     may be omitted. When both dimensions specify comparisons, both must match.
+#     For example, size = { w = "<300", h = 500 } matches widths below 300 pt and sets height to 500 pt.
 #   - focus (boolean): focus the window after applying the rule, switching to its virtual workspace.
 #   - manage (boolean): optional explicit management override. Set to false to ignore the
 #     matching window completely, or true to override Rift/macOS manageability heuristics

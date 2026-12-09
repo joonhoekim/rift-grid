@@ -3,16 +3,26 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use dashmap::DashMap;
 use objc2_core_foundation::CGRect;
+use serde::{Deserialize, Serialize};
 
-use crate::actor::reactor::transaction_manager::TransactionId;
 use crate::sys::geometry::SameAs;
 use crate::sys::window_server::WindowServerId;
+
+/// A per-window counter that tracks the last time the reactor sent a request to
+/// change the window frame.
+#[derive(Default, Debug, Copy, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransactionId(u32);
+
+impl TransactionId {
+    pub(crate) fn new(id: u32) -> Self { Self(id) }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 enum FrameWrite {
     #[default]
     Idle,
-    Pending(CGRect),
+    Pending(CGRect, bool),
+    InteractiveResize(CGRect),
     Failed,
     Settled {
         target: CGRect,
@@ -29,7 +39,7 @@ pub struct TxRecord {
 impl TxRecord {
     pub fn target(self) -> Option<CGRect> {
         match self.write {
-            FrameWrite::Pending(frame) => Some(frame),
+            FrameWrite::Pending(frame, _) | FrameWrite::InteractiveResize(frame) => Some(frame),
             _ => None,
         }
     }
@@ -37,15 +47,34 @@ impl TxRecord {
     pub fn covers(self, desired: CGRect, current: CGRect) -> bool {
         match self.write {
             FrameWrite::Idle => current.same_as(desired),
-            FrameWrite::Pending(target) => target.same_as(desired),
-            FrameWrite::Failed => false,
+            FrameWrite::Pending(target, _) => target.same_as(desired),
+            FrameWrite::InteractiveResize(_) | FrameWrite::Failed => false,
             FrameWrite::Settled { target, observed } => {
                 target.same_as(desired) && observed.same_as(current)
             }
         }
     }
 
+    pub fn covers_size(
+        self,
+        desired: objc2_core_foundation::CGSize,
+        current: objc2_core_foundation::CGSize,
+    ) -> bool {
+        match self.write {
+            FrameWrite::Idle => current.same_as(desired),
+            FrameWrite::Pending(target, pos_only) => pos_only && target.size.same_as(desired),
+            FrameWrite::InteractiveResize(_) | FrameWrite::Failed => false,
+            FrameWrite::Settled { target, observed } => {
+                target.size.same_as(desired) && observed.size.same_as(current)
+            }
+        }
+    }
+
     pub fn needs_full_retry(self) -> bool { matches!(self.write, FrameWrite::Failed) }
+
+    pub fn is_interactive_resize(self) -> bool {
+        matches!(self.write, FrameWrite::InteractiveResize(_))
+    }
 
     pub fn refused(self, desired: CGRect, current: CGRect) -> bool {
         matches!(self.write, FrameWrite::Settled { target, observed }
@@ -77,19 +106,35 @@ impl WindowTxStore {
     }
 
     pub fn begin(&self, id: WindowServerId, target: Option<CGRect>) -> TransactionId {
+        self.begin_write(
+            id,
+            target.map_or(FrameWrite::Idle, |t| FrameWrite::Pending(t, false)),
+        )
+    }
+
+    /// Drag samples have no AX readback and cannot satisfy a layout write.
+    pub fn begin_interactive_resize(&self, id: WindowServerId, target: CGRect) -> TransactionId {
+        self.begin_write(id, FrameWrite::InteractiveResize(target))
+    }
+
+    fn begin_write(&self, id: WindowServerId, write: FrameWrite) -> TransactionId {
         let mut record = self.0.records.entry(id).or_default();
         let txid = self.next_id();
-        *record = TxRecord {
-            txid,
-            write: target.map_or(FrameWrite::Idle, FrameWrite::Pending),
-        };
+        *record = TxRecord { txid, write };
         txid
     }
 
     pub fn insert(&self, id: WindowServerId, txid: TransactionId, target: CGRect) {
         self.0.records.insert(id, TxRecord {
             txid,
-            write: FrameWrite::Pending(target),
+            write: FrameWrite::Pending(target, false),
+        });
+    }
+
+    pub fn insert_position(&self, id: WindowServerId, txid: TransactionId, target: CGRect) {
+        self.0.records.insert(id, TxRecord {
+            txid,
+            write: FrameWrite::Pending(target, true),
         });
     }
 
@@ -127,23 +172,11 @@ impl WindowTxStore {
     pub fn acknowledge(&self, id: WindowServerId, txid: TransactionId, observed: CGRect) {
         if let Some(mut record) = self.0.records.get_mut(&id)
             && record.txid == txid
-            && let FrameWrite::Pending(target) | FrameWrite::Settled { target, .. } = record.write
+            && let FrameWrite::Pending(target, _) | FrameWrite::Settled { target, .. } =
+                record.write
         {
             record.write = FrameWrite::Settled { target, observed };
         }
-    }
-
-    #[cfg(test)]
-    fn next_txid(&self, id: WindowServerId) -> TransactionId { self.begin(id, None) }
-
-    #[cfg(test)]
-    pub fn set_last_txid(&self, id: WindowServerId, txid: TransactionId) {
-        self.0.records.insert(id, TxRecord { txid, write: FrameWrite::Idle });
-    }
-
-    #[cfg(test)]
-    pub fn last_txid(&self, id: &WindowServerId) -> TransactionId {
-        self.get(id).map(|record| record.txid).unwrap_or_default()
     }
 }
 
@@ -158,9 +191,8 @@ mod tests {
         let store = WindowTxStore::new();
         let wsid = WindowServerId::new(1);
         let target = CGRect::new(CGPoint::new(10.0, 20.0), CGSize::new(30.0, 40.0));
-        let txid = store.next_txid(wsid);
-        store.insert(wsid, txid, target);
-        assert_eq!(txid, TransactionId::default().next());
+        let txid = store.begin(wsid, Some(target));
+        assert_eq!(txid, TransactionId::new(1));
         assert_eq!(store.get(&wsid).unwrap().target(), Some(target));
 
         store.clear_target(&wsid);
@@ -169,8 +201,8 @@ mod tests {
         assert_eq!(record.txid, txid);
         assert_eq!(record.target(), None);
 
-        let newer = store.next_txid(wsid);
-        store.insert(wsid, newer, target);
+        let newer = store.begin(wsid, Some(target));
+        assert_eq!(newer, TransactionId::new(2));
         store.clear_target_if_current(&wsid, txid);
         assert_eq!(
             store.get(&wsid).unwrap().target(),
@@ -178,37 +210,23 @@ mod tests {
             "late retirement must preserve the new target"
         );
         store.clear_target_if_current(&wsid, newer);
-        assert_eq!(store.get(&wsid).unwrap().target(), None);
-        assert_eq!(store.last_txid(&wsid), newer);
+        let record = store.get(&wsid).unwrap();
+        assert_eq!(record.target(), None);
+        assert_eq!(record.txid, newer);
     }
 
     #[test]
-    fn next_txid_advances_after_clearing_target() {
-        let store = WindowTxStore::new();
-        let wsid = WindowServerId::new(2);
-
-        let txid_1 = store.next_txid(wsid);
-        let target = CGRect::new(CGPoint::new(1.0, 2.0), CGSize::new(3.0, 4.0));
-        store.insert(wsid, txid_1, target);
-        store.clear_target(&wsid);
-
-        let txid_2 = store.next_txid(wsid);
-        assert_eq!(txid_2, txid_1.next());
-    }
-
-    #[test]
-    fn set_last_txid_clears_any_stale_target() {
+    fn beginning_without_target_retires_the_pending_frame() {
         let store = WindowTxStore::new();
         let wsid = WindowServerId::new(3);
-        let txid_1 = store.next_txid(wsid);
         let target = CGRect::new(CGPoint::new(5.0, 6.0), CGSize::new(7.0, 8.0));
-        store.insert(wsid, txid_1, target);
+        let previous = store.begin(wsid, Some(target));
 
-        let txid_2 = txid_1.next();
-        store.set_last_txid(wsid, txid_2);
+        let fence = store.begin(wsid, None);
 
         let record = store.get(&wsid).expect("tx record should exist");
-        assert_eq!(record.txid, txid_2);
+        assert_ne!(fence, previous);
+        assert_eq!(record.txid, fence);
         assert_eq!(record.target(), None);
     }
 }

@@ -4,8 +4,9 @@
 
 use cgs::collection::SettingsList;
 use cgs::controls::{Button, ColorWell, IconButton};
-use cgs::layout::uniform_insets;
+use cgs::layout::{HStack, VStack, uniform_insets};
 use cgs::settings::{Section, SettingsPage};
+use cgs::text::Caption;
 use cgs::view::{NativeControl, WeakView};
 use cgs::window::Popover;
 
@@ -116,8 +117,8 @@ fn gesture_popup(
     );
     popup.width(GESTURE_COLUMN);
     popup.set_item_badge(get(defaults()).config_choice_index(), Some("Default"));
-    f.sync_when(&popup, get, move |popup, s| {
-        popup.set_selected(get(s).config_choice_index())
+    f.sync_when(&popup, get, |popup, action| {
+        popup.set_selected(action.config_choice_index())
     });
     popup
 }
@@ -275,8 +276,8 @@ fn hidden_apps(f: &mut FormBuilder, ui: Ui, model: &Rc<Model>) -> Section {
             .empty_message("No apps are hidden")
             .fit_content(220.0)
             .symbol("app")
-            .images(super::editors::application_icons(|row: &Row| {
-                Some(row.1.clone())
+            .images(super::editors::application_icons(model, |row: &Row| {
+                Some(row.1.as_str())
             }))
             .on_select_item(on_pick),
     );
@@ -284,14 +285,10 @@ fn hidden_apps(f: &mut FormBuilder, ui: Ui, model: &Rc<Model>) -> Section {
     f.sync_when(
         &list,
         |s| s.settings.grid.home.hidden.clone(),
-        move |list, s| {
+        move |list, hidden| {
             let Some(env) = env.upgrade() else { return };
             let inventory = env.inventory.borrow();
-            let rows = s
-                .settings
-                .grid
-                .home
-                .hidden
+            let rows = hidden
                 .iter()
                 .map(|id| (inventory.display_name(&(Some(id.clone()), None)), id.clone()))
                 .collect();

@@ -18,11 +18,16 @@ impl Reactor {
         let multiple;
         let visible_space_frames;
         let visible_spaces = if self.active_spaces.len() <= 1 {
-            single = self
-                .iter_active_spaces()
-                .next()
-                .filter(|&space| self.space_state.screen_by_space(space).is_some());
-            visible_space_frames = HashMap::default();
+            let space_frame = self.iter_active_spaces().next().and_then(|space| {
+                self.space_state.screen_by_space(space).map(|screen| (space, screen.frame))
+            });
+            single = space_frame.map(|(space, _)| space);
+            visible_space_frames =
+                if matches!(cmd, LayoutCommand::ToggleWindowFloatingWithOptions(_)) {
+                    space_frame.into_iter().collect()
+                } else {
+                    HashMap::default()
+                };
             single.as_slice()
         } else {
             (multiple, visible_space_frames) = self.visible_spaces_for_layout();
@@ -126,7 +131,7 @@ impl Reactor {
             command_space
                 .map(|space| {
                     self.layout_manager.layout_engine.handle_virtual_workspace_command(
-                        &mut self.state.windows,
+                        &mut self.windows,
                         crate::model::virtual_workspace::WorkspaceContext {
                             space,
                             visible: visible_spaces,
@@ -141,7 +146,7 @@ impl Reactor {
                 return false;
             }
             self.layout_manager.layout_engine.handle_command(
-                &mut self.state.windows,
+                &mut self.windows,
                 command_space,
                 visible_spaces,
                 &visible_space_frames,
@@ -169,9 +174,10 @@ impl Reactor {
         // Only begin the switch lifecycle once a real transition has been produced.
         let destination = response.workspace_space.or(workspace_space);
         if is_workspace_switch
-            && response.changed
             && let Some(space) = destination
+            && (response.changed || Some(space) != command_space)
         {
+            self.cancel_focus();
             self.workspace_switch_manager
                 .start_workspace_switch(space, WorkspaceSwitchOrigin::Manual);
         }
@@ -202,6 +208,9 @@ impl Reactor {
             .focus_window
             .and_then(|window| self.assigned_space_for_window_id(window));
         if is_focus_command {
+            if let Some(space) = response.layout_space {
+                changes.arrange(Some(space), Presentation::Animated).layout_changed = true;
+            }
             if let Some(space) = focus_space.or(edit_space)
                 && response.changed
             {
@@ -256,7 +265,7 @@ impl Reactor {
         self.reconcile_layout_response(changes, response, fallback);
         if is_move_node {
             changes.post_arrange_mouse_warp = post_arrange_mouse_warp;
-            self.follow_focused_window_to_its_display(command_space);
+            self.follow_focused_window_to_its_display(changes, command_space);
         }
         transitioned
     }
@@ -291,19 +300,15 @@ impl Reactor {
             .layout_engine
             .set_layout_settings(&self.config.settings.layout);
         self.layout_manager.layout_engine.update_virtual_workspace_settings(
-            &self.state.windows,
+            &self.windows,
             &self.config.virtual_workspaces,
             migration,
         );
         if rules_changed {
-            let apps: Vec<_> = self
-                .app_manager
-                .apps
-                .iter()
-                .map(|(&pid, app)| (pid, app.info.clone()))
-                .collect();
+            let apps: Vec<_> =
+                self.apps.iter().map(|(&pid, app)| (pid, app.info.clone())).collect();
             for (pid, info) in apps {
-                let windows: Vec<_> = self.state.windows.window_ids_for_pid(pid).collect();
+                let windows: Vec<_> = self.windows.window_ids_for_pid(pid).collect();
                 self.process_windows_for_app_rules(changes, windows, info, false);
             }
         }
@@ -328,7 +333,7 @@ impl Reactor {
     }
 
     pub(in crate::actor::reactor) fn mission_control_command(&mut self, command: WmCmd) {
-        if let Some(wm) = &self.communication_manager.wm_sender {
+        if let Some(wm) = &self.channels.wm_sender {
             wm.send(WmEvent::Command(WmCommand::Wm(command)));
         } else if matches!(command, WmCmd::DismissMissionControl) {
             self.set_mission_control_active(false);
@@ -342,24 +347,26 @@ impl Reactor {
         server: Option<WindowServerId>,
         space: Option<SpaceId>,
     ) {
-        if self.state.windows.contains_window(window) {
+        if self.windows.contains_window(window) {
             if let Some(space) = space.filter(|space| self.is_space_active(*space)) {
                 self.focus_window_in_space(changes, space, window);
             }
-        } else if let Some(server) = server
-            && let Err(error) = window_server::make_key_window(window.pid, server)
-        {
-            warn!(?error, "failed to make key window");
+        } else if let Some(server) = server {
+            self.focus_input();
+            if let Err(error) = window_server::make_key_window(window.pid, server) {
+                warn!(?error, "failed to make key window");
+            }
         }
     }
 
     fn focus_window_in_space(&mut self, changes: &mut Changes, space: SpaceId, window: WindowId) {
-        if !self.state.windows.is_admitted(window)
-            || self.state.windows.is_temporarily_unavailable(window)
+        if !self.windows.is_admitted(window)
+            || self.windows.is_temporarily_unavailable(window)
             || self.window_in_non_active_workspace(space, window)
         {
             return;
         }
+        self.cancel_focus();
         self.reconcile_layout_event(changes, LayoutEvent::WindowFocused(space, window));
         self.stage_focus(changes, window);
     }
@@ -380,29 +387,23 @@ impl Reactor {
             if !self.is_space_active(space) {
                 return;
             }
-            if !move_mouse {
-                if crate::sys::screen::set_active_menu_bar_display_uuid(&screen.display_uuid) {
-                    self.space_state.menu_bar_space = Some(space);
-                }
-                self.space_state.command_space = Some(space);
-            }
+            self.activate_display_context(changes, space);
             let target = self.last_focused_window_in_space(space).or_else(|| {
                 self.layout_manager
                     .layout_engine
                     .workspaces()
-                    .windows_in_active_workspace(&self.state.windows, space)
+                    .windows_in_active_workspace(&self.windows, space)
                     .into_iter()
                     .next()
             });
+            self.cancel_focus();
             if let Some(window) = target {
                 if !move_mouse {
-                    warp = self
-                        .state
-                        .windows
-                        .window(window)
-                        .map_or(center, |w| w.frame_monotonic.mid());
+                    warp = self.windows.window(window).map_or(center, |w| w.frame_monotonic.mid());
                 }
                 self.focus_window_in_space(changes, space, window);
+            } else {
+                changes.desktop_focus = Some(space);
             }
         }
         changes.mouse_warp = Some(warp);

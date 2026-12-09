@@ -213,6 +213,7 @@ impl<'de> Deserialize<'de> for RuntimeWindowData {
             path: None,
             ax_role: None,
             ax_subrole: None,
+            ignores_mouse_events: false,
         };
 
         Ok(RuntimeWindowData {
@@ -330,6 +331,7 @@ mod tests {
             path: None,
             ax_role: None,
             ax_subrole: None,
+            ignores_mouse_events: false,
         };
         let data = RuntimeWindowData {
             layout_frame: None,
@@ -356,6 +358,10 @@ mod tests {
             "layout_position": { "column": 2, "row": 1 },
         });
         assert_eq!(value, expected);
+        assert_eq!(
+            serde_json::to_value(protocol::WindowData::from(data)).unwrap(),
+            expected
+        );
         let mut legacy = value;
         legacy.as_object_mut().unwrap().remove("externally_managed");
         assert!(
@@ -369,7 +375,7 @@ mod tests {
     fn display_data_serializes_with_legacy_shape() {
         let info = ScreenInfo {
             is_builtin: false,
-            backing_scale: 1.0,
+            backing_scale: 2.0,
             id: ScreenId::new(7),
             frame: CGRect::new(CGPoint::new(10.0, 20.0), CGSize::new(300.0, 400.0)),
             display_uuid: "display-uuid".to_string(),
@@ -386,7 +392,7 @@ mod tests {
         };
 
         let value = serde_json::to_value(&data).expect("serialize DisplayData");
-        let expected = json!({
+        let mut expected = json!({
             "uuid": "display-uuid",
             "name": "Primary",
             "screen_id": 7,
@@ -399,5 +405,10 @@ mod tests {
             "inactive_space_ids": [43, 44],
         });
         assert_eq!(value, expected);
+        expected["backing_scale"] = json!(2.0);
+        assert_eq!(
+            serde_json::to_value(protocol::DisplayData::from(data)).unwrap(),
+            expected
+        );
     }
 }

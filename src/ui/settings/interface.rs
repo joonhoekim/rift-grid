@@ -49,8 +49,7 @@ pub(super) fn menu_bar(ui: Ui, model: &Rc<Model>) -> Page {
     f.sync_when(
         &indicator,
         |s| s.settings.ui.menu_bar.clone(),
-        move |view, s| {
-            let settings = &s.settings.ui.menu_bar;
+        move |view, settings| {
             view.update(settings);
             width.setConstant(if settings.enabled { view.width() } else { 0.0 });
             disabled_copy.set_hidden(settings.enabled);
@@ -64,12 +63,17 @@ pub(super) fn menu_bar(ui: Ui, model: &Rc<Model>) -> Page {
     let preview_caption = Rc::new(Caption::new(&ui, ""));
     f.sync_when(
         &preview_caption,
-        |s| s.settings.ui.menu_bar.clone(),
-        |caption, s| {
-            let settings = &s.settings.ui.menu_bar;
-            caption.set_text(if !settings.enabled {
+        |s| {
+            (
+                s.settings.ui.menu_bar.enabled,
+                s.settings.ui.menu_bar.current_display_only,
+                s.settings.ui.menu_bar.display_style,
+            )
+        },
+        |caption, (enabled, current_display_only, style)| {
+            caption.set_text(if !enabled {
                 "Turn on the indicator to see workspace information in your menu bar."
-            } else if settings.current_display_only {
+            } else if *current_display_only || *style == WorkspaceDisplayStyle::Text {
                 "Live preview · current display · Development is active"
             } else {
                 "Live preview · two displays separated by a divider"
@@ -90,6 +94,11 @@ pub(super) fn menu_bar(ui: Ui, model: &Rc<Model>) -> Page {
             |s| &mut s.settings.ui.menu_bar,
         )
         .description("Follows the display with the active macOS menu bar.");
+    let workspace_filters_enabled = |s: &ConfigSource| {
+        let settings = &s.settings.ui.menu_bar;
+        settings.enabled && settings.display_style != WorkspaceDisplayStyle::Text
+    };
+    f.enabled(&display, workspace_filters_enabled);
     let mode = f.popup(
         "Workspaces to show",
         vec![
@@ -99,7 +108,7 @@ pub(super) fn menu_bar(ui: Ui, model: &Rc<Model>) -> Page {
         |s| s.settings.ui.menu_bar.mode,
         |s, value| s.settings.ui.menu_bar.mode = value,
     );
-    f.enabled(&mode, |s| s.settings.ui.menu_bar.enabled);
+    f.enabled(&mode, workspace_filters_enabled);
     let empty = f.field(
         "show_empty",
         |s| &s.settings.ui.menu_bar,
@@ -109,8 +118,8 @@ pub(super) fn menu_bar(ui: Ui, model: &Rc<Model>) -> Page {
     f.sync_when(
         &empty_hint,
         |s| s.settings.ui.menu_bar.mode,
-        |hint, s| {
-            hint.set_text(if s.settings.ui.menu_bar.mode == MenuBarDisplayMode::All {
+        |hint, mode| {
+            hint.set_text(if *mode == MenuBarDisplayMode::All {
                 "The active workspace is always included."
             } else {
                 "Choose All workspaces to include empty workspaces."
@@ -118,32 +127,39 @@ pub(super) fn menu_bar(ui: Ui, model: &Rc<Model>) -> Page {
         },
     );
     let empty = empty.description_view(empty_hint);
-    f.enabled(&empty, |s| {
-        let settings = &s.settings.ui.menu_bar;
-        settings.enabled && settings.mode == MenuBarDisplayMode::All
+    f.enabled(&empty, move |s| {
+        workspace_filters_enabled(s) && s.settings.ui.menu_bar.mode == MenuBarDisplayMode::All
     });
     let workspaces = Section::new(&ui, "Workspaces").row(display).row(mode).row(empty);
     let message = Rc::new(ValidationMessage::new(&ui));
     let weak_model = f.model.clone();
     let error = Rc::downgrade(&message);
+    const STYLES: [(&str, WorkspaceDisplayStyle, ActiveWorkspaceLabel); 4] = [
+        (
+            "Layout",
+            WorkspaceDisplayStyle::Layout,
+            ActiveWorkspaceLabel::Index,
+        ),
+        (
+            "Index",
+            WorkspaceDisplayStyle::Label,
+            ActiveWorkspaceLabel::Index,
+        ),
+        ("Name", WorkspaceDisplayStyle::Label, ActiveWorkspaceLabel::Name),
+        ("Text", WorkspaceDisplayStyle::Text, ActiveWorkspaceLabel::Name),
+    ];
     let style = Rc::new(
-        TabSelector::choices(&ui, &[("Layout", None), ("Index", None), ("Name", None)]).on_change(
+        TabSelector::choices(&ui, &STYLES.map(|(name, _, _)| (name, None))).on_change(
             move |index| {
                 Model::submit(
                     &weak_model,
                     Box::new(move |s| {
-                        let settings = &mut s.settings.ui.menu_bar;
-                        match index {
-                            0 => settings.display_style = WorkspaceDisplayStyle::Layout,
-                            1 | 2 => {
-                                settings.display_style = WorkspaceDisplayStyle::Label;
-                                settings.active_label = if index == 1 {
-                                    ActiveWorkspaceLabel::Index
-                                } else {
-                                    ActiveWorkspaceLabel::Name
-                                };
+                        if let Some(&(_, style, label)) = STYLES.get(index) {
+                            let settings = &mut s.settings.ui.menu_bar;
+                            settings.display_style = style;
+                            if style == WorkspaceDisplayStyle::Label {
+                                settings.active_label = label;
                             }
-                            _ => {}
                         }
                         Ok(())
                     }),
@@ -152,51 +168,39 @@ pub(super) fn menu_bar(ui: Ui, model: &Rc<Model>) -> Page {
             },
         ),
     );
-    let examples = MenuBarPreview::new(&ui);
-    for (index, (display, label)) in [
-        (WorkspaceDisplayStyle::Layout, ActiveWorkspaceLabel::Index),
-        (WorkspaceDisplayStyle::Label, ActiveWorkspaceLabel::Index),
-        (WorkspaceDisplayStyle::Label, ActiveWorkspaceLabel::Name),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let image = examples.choice_image(display, label);
-        style.ns_segmented_control().setImage_forSegment(Some(&image), index as isize);
-    }
-    style.accessibility_label("Show workspaces as: layouts, indexes, or names");
-    for (index, tip) in ["Layouts", "Indexes", "Names"].iter().enumerate() {
-        style.ns_segmented_control().setToolTip_forSegment(
-            Some(&objc2_foundation::NSString::from_str(tip)),
+    for (index, (name, display, label)) in STYLES.into_iter().enumerate() {
+        let image = indicator.choice_image(display, label);
+        let control = style.ns_segmented_control();
+        control.setImage_forSegment(Some(&image), index as isize);
+        control.setToolTip_forSegment(
+            Some(&objc2_foundation::NSString::from_str(name)),
             index as isize,
         );
     }
+    style.accessibility_label(
+        "Show workspaces as: layouts, indexes, names, or current workspace text",
+    );
     f.sync_when(
         &style,
-        |s| s.settings.ui.menu_bar.clone(),
-        |style, s| {
+        |s| {
             let settings = &s.settings.ui.menu_bar;
-            let index = if settings.display_style == WorkspaceDisplayStyle::Layout {
-                0
-            } else if settings.active_label == ActiveWorkspaceLabel::Index {
-                1
-            } else {
-                2
-            };
-            style.set_selected(index);
-            style.ns_segmented_control().setEnabled(settings.enabled);
+            (settings.display_style, settings.active_label, settings.enabled)
+        },
+        |style, (display_style, active_label, enabled)| {
+            let index = STYLES.iter().position(|&(_, display, label)| {
+                display == *display_style
+                    && (display != WorkspaceDisplayStyle::Label || label == *active_label)
+            });
+            style.set_selected(index.unwrap_or_default());
+            style.ns_segmented_control().setEnabled(*enabled);
         },
     );
-    let style = f
-        .row("Show workspaces as", style, message)
-        .description("Layouts show window arrangements. Unnamed workspaces use their index.");
-    let fullscreen = f
-        .field(
-            "show_fullscreen_indicator",
-            |s| &s.settings.ui.menu_bar,
-            |s| &mut s.settings.ui.menu_bar,
-        )
-        .description("Adds brackets around fullscreen workspaces in all display styles.");
+    let style = f.row("Show workspaces as", style, message);
+    let fullscreen = f.field(
+        "show_fullscreen_indicator",
+        |s| &s.settings.ui.menu_bar,
+        |s| &mut s.settings.ui.menu_bar,
+    );
     let appearance = Section::new(&ui, "Appearance").row(style).row(fullscreen);
     let message = Rc::new(ValidationMessage::new(&ui));
     let error = Rc::downgrade(&message);
@@ -214,9 +218,7 @@ pub(super) fn menu_bar(ui: Ui, model: &Rc<Model>) -> Page {
     f.sync_when(
         &path,
         |s| s.settings.ui.menu_bar.layout_folder.clone(),
-        |path, s| {
-            path.set_value(&s.settings.ui.menu_bar.layout_folder);
-        },
+        |path, value| path.set_value(value),
     );
     let row = f.row("Layout folder", path, message);
     let row = f
@@ -292,7 +294,11 @@ pub(super) fn overview(ui: Ui, model: &Rc<Model>) -> Page {
     f.enabled(&duration, |s| {
         s.settings.ui.mission_control.enabled && s.settings.ui.mission_control.fade_enabled
     });
-    let mut shortcuts = Section::new(&ui, "Keyboard Shortcuts");
+    let mut shortcuts = Section::new(&ui, "Keyboard Shortcuts").row(f.field(
+        "prevent_wrapping",
+        |s| &s.settings.ui.mission_control,
+        |s| &mut s.settings.ui.mission_control,
+    ));
     for (action, label) in OVERVIEW_SHORTCUTS {
         let controls = Rc::new(VStack::new(&ui).spacing(4.));
         let message = Rc::new(ValidationMessage::new(&ui));
@@ -488,14 +494,14 @@ pub(super) fn stack_tabs(ui: Ui, model: &Rc<Model>) -> Page {
     f.sync_when(
         &preview,
         |s| s.settings.ui.stack_line.clone(),
-        |view, s| view.update(&s.settings.ui.stack_line),
+        |view, settings| view.update(settings),
     );
     let caption = Rc::new(Caption::new(&ui, ""));
     f.sync_when(
         &caption,
         |s| s.settings.ui.stack_line.enabled,
-        |caption, s| {
-            caption.set_text(if s.settings.ui.stack_line.enabled {
+        |caption, enabled| {
+            caption.set_text(if *enabled {
                 "Example macOS apps. Select or close a tab."
             } else {
                 "Tabs are hidden. Example windows remain stacked."
