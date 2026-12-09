@@ -84,6 +84,10 @@ struct Entry {
     space: u64,
     /// The workspace's place among its Space's workspaces.
     index: usize,
+    /// When the window's process started (`process_started`): a pid alone
+    /// names another process after a reboot. None in files from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    started: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -94,12 +98,41 @@ pub(super) struct Cells {
     layouts: HashMap<(SpaceId, usize), String>,
     /// What the file holds.
     saved: Saved,
+    /// When each process started, by pid: as the file says for the windows
+    /// remembered, as asked once for the others.
+    started: HashMap<i32, Option<u64>>,
+    probe: Probe,
+}
+
+/// How to learn when a process started; tests stand in for the system's.
+#[derive(Clone, Copy, Debug)]
+struct Probe(fn(i32) -> Option<u64>);
+
+impl Default for Probe {
+    fn default() -> Self {
+        if cfg!(test) { Self(|_| Some(0)) } else { Self(process_started) }
+    }
 }
 
 impl Cells {
     pub(super) fn forget_app(&mut self, pid: i32) {
         self.remembered.retain(|wid, _| wid.pid != pid);
+        self.started.remove(&pid);
     }
+}
+
+/// When process `pid` started, in seconds since 1970; None when there is no
+/// such process.
+fn process_started(pid: i32) -> Option<u64> {
+    use nix::libc;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: `info` is a writable `proc_bsdinfo` of `size` bytes.
+    let read = unsafe {
+        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size)
+    };
+    // SAFETY: a full read filled it; zeroed is a valid `proc_bsdinfo` anyway.
+    (read == size).then(|| unsafe { info.assume_init() }.pbi_start_tvsec)
 }
 
 fn cells_file() -> PathBuf { crate::common::config::data_dir().join("cells.json") }
@@ -137,10 +170,27 @@ impl LayoutEngine {
                 saved.shown.iter().map(|s| (SpaceId::new(s.space), s.index)).collect();
         }
         let cells = &mut self.cells;
+        // A window of a process gone since, by a reboot too, never comes back:
+        // remembered, it would hold a dormant tile in its cell's tree for good.
+        let Probe(probe) = cells.probe;
+        let mut alive = HashMap::default();
         cells.remembered = saved
             .windows
             .iter()
+            .filter(|e| {
+                *alive.entry((e.pid, e.started)).or_insert_with(|| {
+                    probe(e.pid).is_some_and(|now| e.started.is_none_or(|then| then == now))
+                })
+            })
             .filter_map(|e| Some((window_id(e.pid, e.window)?, (SpaceId::new(e.space), e.index))))
+            .collect();
+        cells.started = saved
+            .windows
+            .iter()
+            .filter(|e| {
+                window_id(e.pid, e.window).is_some_and(|wid| cells.remembered.contains_key(&wid))
+            })
+            .map(|e| (e.pid, e.started))
             .collect();
         cells.layouts = saved
             .layouts
@@ -179,6 +229,10 @@ impl LayoutEngine {
         let cells = &mut self.cells;
         // A window placed since is no longer waiting for its cell.
         cells.remembered.retain(|wid, _| !assigned.contains_key(wid));
+        let Probe(probe) = cells.probe;
+        for wid in assigned.keys() {
+            cells.started.entry(wid.pid).or_insert_with(|| probe(wid.pid));
+        }
         let mut entries: Vec<Entry> = assigned
             .iter()
             .chain(&cells.remembered)
@@ -187,6 +241,7 @@ impl LayoutEngine {
                 window: wid.idx.get(),
                 space: space.get(),
                 index: *index,
+                started: cells.started.get(&wid.pid).copied().flatten(),
             })
             .collect();
         entries.sort_unstable();
@@ -600,6 +655,56 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// A process gone since the file was written (a reboot ends them all) or
+    /// its pid now another process's leaves no dormant tile behind: the window
+    /// left in the cell fills it, and the next one goes beside it, as in a
+    /// cell that never held the gone one.
+    #[test]
+    fn a_window_of_a_process_gone_since_holds_no_tile() {
+        let space = SpaceId::new(7);
+        let (a, gone, next) = (WindowId::new(10, 1), WindowId::new(11, 2), WindowId::new(12, 3));
+        let path =
+            std::env::temp_dir().join(format!("rift-grid-cells-g-{}.json", std::process::id()));
+        let (mut before, mut store) = bsp_engine(space);
+        observe(&mut before, &mut store, space, &[gone, a]);
+        write_atomically(&path, &before.cells_changed(&store).unwrap()).unwrap();
+
+        let (mut fresh, mut fresh_store) = bsp_engine(space);
+        observe(&mut fresh, &mut fresh_store, space, &[a]);
+        let alone = frames(&mut fresh, space);
+        observe(&mut fresh, &mut fresh_store, space, &[next]);
+        let beside = frames(&mut fresh, space);
+
+        let exited: fn(i32) -> Option<u64> = |pid| (pid != 11).then_some(0);
+        let reused: fn(i32) -> Option<u64> = |pid| Some(if pid == 11 { 1 } else { 0 });
+        for probe in [exited, reused] {
+            let (mut after, mut store) = bsp_engine(space);
+            after.cells.probe = Probe(probe);
+            after.load_cells_from(&path);
+            assert!(!after.cells.remembered.contains_key(&gone));
+            observe(&mut after, &mut store, space, &[a]);
+            assert_eq!(frames(&mut after, space), alone, "a fills the cell");
+            observe(&mut after, &mut store, space, &[next]);
+            assert_eq!(frames(&mut after, space), beside, "the next goes beside it");
+            let saved = after.cells_changed(&store).expect("the file drops it");
+            assert!(saved.windows.iter().all(|e| e.pid != gone.pid));
+            assert!(saved.layouts.iter().all(|cell| !cell.layout.contains("\"pid\":11")));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_process_start_is_read_from_the_system() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let started = process_started(std::process::id() as i32).expect("this process");
+        assert!(started > 0 && started <= now);
+        assert_eq!(process_started(1), process_started(1), "the same each time");
+        assert_eq!(process_started(i32::MAX), None, "no such process");
+    }
+
     /// The layouts are put back only into the mode they were made in.
     #[test]
     fn a_layout_from_another_mode_is_not_put_back() {
@@ -632,6 +737,7 @@ mod tests {
                 window: 1,
                 space: 9,
                 index: 12,
+                started: None,
             }],
             shown: Vec::new(),
             layouts: Vec::new(),
@@ -661,6 +767,7 @@ mod tests {
                 window: 1,
                 space: 9,
                 index: 12,
+                started: None,
             }],
             shown: vec![Shown { space: 9, index: 12 }],
             layouts: Vec::new(),
@@ -689,6 +796,7 @@ mod tests {
                 window: 1,
                 space: 7,
                 index: 5,
+                started: None,
             }],
             shown: vec![Shown { space: 7, index: 13 }],
             layouts: Vec::new(),

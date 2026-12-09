@@ -106,7 +106,10 @@ each cell had, and with `start = "last"` each display shows the cell it showed.
 rift-grid keeps all three in `~/.rift-grid/cells.json`, written whenever they change, so a crash
 leaves it as current as a clean exit. Windows are known by their process and
 window number, which hold for the login session; after a reboot nothing
-matches and windows start in the shown cell.
+matches and windows start in the shown cell. The file also keeps when each
+process started, and on reading it a window whose process is gone, or whose pid
+now names another process, is dropped: kept, it would hold an empty tile in its
+cell's tree, bending the splits around it, for good.
 
 A cell's arrangement comes back as its windows do, whatever order their apps
 are found in. It is put back only into the layout mode it was made in. If a
