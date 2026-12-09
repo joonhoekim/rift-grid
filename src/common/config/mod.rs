@@ -9,6 +9,7 @@ mod parse;
 mod schema;
 mod types;
 pub use borders::BorderSettings;
+pub use document::ConfigDocument;
 pub use grid::{
     GRID_COUNT, GridFollow, GridLayout, GridMaps, GridOverviewSettings, GridSettings, GridStart,
     MotionLevel,
@@ -16,10 +17,9 @@ pub use grid::{
 pub use grid_gestures::{GestureAction, GridGestureSettings, SwipeActions};
 pub use grid_home::{HomeCategory, HomeSettings, HomeStyle};
 pub use grid_motion::GridMotionSettings;
-pub use document::ConfigDocument;
 pub use schema::*;
 pub use types::*;
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod grid_tests;
+#[cfg(test)]
+mod tests;

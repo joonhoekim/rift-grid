@@ -583,7 +583,9 @@ fn main() {
         } => {
             if let Err(e) = run_mach_subscription(event) {
                 eprintln!("Communication error: {}", e);
-                eprintln!("Hint: ensure the rift service is running (try `rift-grid service start`).");
+                eprintln!(
+                    "Hint: ensure the rift service is running (try `rift-grid service start`)."
+                );
                 process::exit(1);
             }
             process::exit(0);
@@ -999,33 +1001,33 @@ fn map_layout_command(cmd: LayoutCommands) -> Result<CliCommand, String> {
         LayoutCommands::MoveNode { direction } => Ok(CliCommand::Reactor(
             reactor::Command::Layout(LayoutCommand::MoveNode(direction.into())),
         )),
-        LayoutCommands::Focus { direction } => Ok(CliCommand::Reactor(
-            reactor::Command::Layout(LayoutCommand::Focus(direction.into())),
-        )),
+        LayoutCommands::Focus { direction } => Ok(CliCommand::Reactor(reactor::Command::Layout(
+            LayoutCommand::Focus(direction.into()),
+        ))),
         LayoutCommands::MoveTile { direction } => Ok(CliCommand::Reactor(
             reactor::Command::Layout(LayoutCommand::MoveTile(direction.into())),
         )),
         LayoutCommands::GoToCell { direction } => Ok(CliCommand::Reactor(
             reactor::Command::Layout(LayoutCommand::GoToCell(direction.into())),
         )),
-        LayoutCommands::FocusDefaultCell => {
-            Ok(CliCommand::Reactor(reactor::Command::Layout(LayoutCommand::FocusDefaultCell)))
-        }
-        LayoutCommands::Grid { grid } => {
-            Ok(CliCommand::Reactor(reactor::Command::Layout(LayoutCommand::Grid(grid))))
-        }
-        LayoutCommands::SendToGrid { grid } => {
-            Ok(CliCommand::Reactor(reactor::Command::Layout(LayoutCommand::SendToGrid(grid))))
-        }
-        LayoutCommands::MoveGridToDisplay { grid, display } => {
-            Ok(CliCommand::Reactor(reactor::Command::Layout(LayoutCommand::MoveGridToDisplay {
+        LayoutCommands::FocusDefaultCell => Ok(CliCommand::Reactor(reactor::Command::Layout(
+            LayoutCommand::FocusDefaultCell,
+        ))),
+        LayoutCommands::Grid { grid } => Ok(CliCommand::Reactor(reactor::Command::Layout(
+            LayoutCommand::Grid(grid),
+        ))),
+        LayoutCommands::SendToGrid { grid } => Ok(CliCommand::Reactor(reactor::Command::Layout(
+            LayoutCommand::SendToGrid(grid),
+        ))),
+        LayoutCommands::MoveGridToDisplay { grid, display } => Ok(CliCommand::Reactor(
+            reactor::Command::Layout(LayoutCommand::MoveGridToDisplay {
                 grid,
                 display: display.into_selector()?,
-            })))
-        }
-        LayoutCommands::FocusRecentWindow => {
-            Ok(CliCommand::Reactor(reactor::Command::Layout(LayoutCommand::FocusRecentWindow)))
-        }
+            }),
+        )),
+        LayoutCommands::FocusRecentWindow => Ok(CliCommand::Reactor(reactor::Command::Layout(
+            LayoutCommand::FocusRecentWindow,
+        ))),
         LayoutCommands::JoinWindow { direction } => Ok(CliCommand::Reactor(
             reactor::Command::Layout(LayoutCommand::JoinWindow(direction.into())),
         )),

@@ -247,7 +247,10 @@ pub(super) struct GridLook {
 
 impl GridLook {
     pub(super) fn new() -> Self {
-        Self::from(&settings(), OPEN_WHOLE.load(std::sync::atomic::Ordering::Relaxed))
+        Self::from(
+            &settings(),
+            OPEN_WHOLE.load(std::sync::atomic::Ordering::Relaxed),
+        )
     }
 
     fn from(settings: &GridOverviewSettings, whole: bool) -> Self {
@@ -256,7 +259,11 @@ impl GridLook {
             gap: settings.gap.clamp(0.0, 0.1),
             labels: settings.labels,
             zoom: settings.zoom.clamp(0.2, 0.99),
-            stage: if fit { GridStage::Whole } else { GridStage::Cell },
+            stage: if fit {
+                GridStage::Whole
+            } else {
+                GridStage::Cell
+            },
             fit,
             follow: settings.follow,
             full: settings.full_resolution,

@@ -20,7 +20,13 @@ pub(super) fn effective_settings(config: &VirtualWorkspaceSettings) -> VirtualWo
     let cells = rows * columns;
     settings.default_workspace_count = GRID_COUNT * cells;
     settings.workspace_names = (0..settings.default_workspace_count)
-        .map(|index| format!("{}·{}", index / cells + 1, grid.cell_name(index / cells, index % cells)))
+        .map(|index| {
+            format!(
+                "{}·{}",
+                index / cells + 1,
+                grid.cell_name(index / cells, index % cells)
+            )
+        })
         .collect();
     settings.default_workspace = cells / 2;
     settings
@@ -69,7 +75,9 @@ impl WorkspaceStore {
     }
 
     /// The grids' rows and columns; (0, 0) without a grid.
-    pub(crate) fn grid_shape(&self) -> (usize, usize) { self.settings.grid_shape().unwrap_or_default() }
+    pub(crate) fn grid_shape(&self) -> (usize, usize) {
+        self.settings.grid_shape().unwrap_or_default()
+    }
 
     /// The grid's shape can change only when rift-grid starts: the workspaces
     /// a display has, and what each one's place means, follow from it.
@@ -80,10 +88,14 @@ impl WorkspaceStore {
     ) -> Result<(), String> {
         let started = !self.initialized_spaces().is_empty();
         if restoring {
-            let Some((rows, columns)) = config.grid_shape() else { return Ok(()) };
+            let Some((rows, columns)) = config.grid_shape() else {
+                return Ok(());
+            };
             let cells = GRID_COUNT * rows * columns;
-            if let Some(space) =
-                self.initialized_spaces().into_iter().find(|&s| self.workspace_ids(s).len() != cells)
+            if let Some(space) = self
+                .initialized_spaces()
+                .into_iter()
+                .find(|&s| self.workspace_ids(s).len() != cells)
             {
                 return Err(format!(
                     "the saved layout has {} workspaces on space {}, not the {cells} of nine \
@@ -93,8 +105,9 @@ impl WorkspaceStore {
                 ));
             }
         } else if started && config.grid_shape() != self.settings.grid_shape() {
-            return Err("[settings.grid] rows and columns take effect when rift-grid starts again"
-                .into());
+            return Err(
+                "[settings.grid] rows and columns take effect when rift-grid starts again".into(),
+            );
         }
         Ok(())
     }
@@ -316,7 +329,9 @@ mod tests {
         assert_eq!(store.grid_center_cell(space, 0), Some(ids[7]));
         assert_eq!(store.grid_center_cell(space, 1), Some(ids[22]));
         let next = |index: usize, dir| {
-            store.grid_neighbor(space, ids[index], dir).map(|id| ids.iter().position(|&i| i == id).unwrap())
+            store
+                .grid_neighbor(space, ids[index], dir)
+                .map(|id| ids.iter().position(|&i| i == id).unwrap())
         };
         assert_eq!(next(7, Direction::Right), Some(8));
         assert_eq!(next(7, Direction::Down), Some(12));
@@ -333,7 +348,10 @@ mod tests {
         let mut store = WorkspaceStore::new_with_config(&settings, &LayoutSettings::default());
         store.ensure_space_initialized(space);
         assert_eq!(store.workspace_ids(space).len(), 729);
-        assert_eq!(store.grid_center_cell(space, 8), Some(store.workspace_ids(space)[8 * 81 + 40]));
+        assert_eq!(
+            store.grid_center_cell(space, 8),
+            Some(store.workspace_ids(space)[8 * 81 + 40])
+        );
     }
 
     #[test]
@@ -345,9 +363,14 @@ mod tests {
         .unwrap();
         let settings = effective_settings(&config.virtual_workspaces);
         let names = &settings.workspace_names;
-        assert_eq!([&names[0], &names[1], &names[2], &names[3]], ["1·Mail", "1·2", "1·Web", "1·4"]);
+        assert_eq!([&names[0], &names[1], &names[2], &names[3]], [
+            "1·Mail", "1·2", "1·Web", "1·4"
+        ]);
         assert_eq!([&names[9], &names[18], &names[19]], ["2·1", "3·a", "3·2"]);
-        assert_eq!(settings.default_workspace, 4, "grid 1's center, not upstream's setting");
+        assert_eq!(
+            settings.default_workspace, 4,
+            "grid 1's center, not upstream's setting"
+        );
     }
 
     #[test]
@@ -359,15 +382,26 @@ mod tests {
         };
         let mut store = WorkspaceStore::new_with_config(&three, &LayoutSettings::default());
         let fresh = |shape: Option<(usize, usize)>| VirtualWorkspaceSettings {
-            grid_layout: shape.map(|(rows, columns)| crate::common::config::GridLayout::new(rows, columns)),
+            grid_layout: shape
+                .map(|(rows, columns)| crate::common::config::GridLayout::new(rows, columns)),
             ..Default::default()
         };
-        assert!(store.plan_settings_names(&fresh(Some((5, 5))), false).is_ok(), "nothing made yet");
+        assert!(
+            store.plan_settings_names(&fresh(Some((5, 5))), false).is_ok(),
+            "nothing made yet"
+        );
         store.ensure_space_initialized(SpaceId::new(3));
-        assert!(store.plan_settings_names(&three, false).is_ok(), "the same shape");
-        let Err(error) = store.plan_settings_names(&fresh(Some((1, 3))), false) else { panic!() };
+        assert!(
+            store.plan_settings_names(&three, false).is_ok(),
+            "the same shape"
+        );
+        let Err(error) = store.plan_settings_names(&fresh(Some((1, 3))), false) else {
+            panic!()
+        };
         assert!(error.contains("starts again"), "{error}");
-        let Err(error) = store.plan_settings_names(&fresh(Some((5, 3))), true) else { panic!() };
+        let Err(error) = store.plan_settings_names(&fresh(Some((5, 3))), true) else {
+            panic!()
+        };
         assert!(error.contains("shape changed"), "{error}");
     }
 

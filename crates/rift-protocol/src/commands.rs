@@ -160,7 +160,10 @@ pub enum LayoutCommand {
     /// Grid: hand grid N (1-based) to another display, which shows it;
     /// the focus stays.
     #[command(skip)]
-    MoveGridToDisplay { display: DisplaySelector, grid: usize },
+    MoveGridToDisplay {
+        display: DisplaySelector,
+        grid: usize,
+    },
     /// Focus the window that had the focus before the current one, in whatever
     /// cell it is; again goes back.
     #[command(group = 1, label = "Focus recent window", order = 14)]

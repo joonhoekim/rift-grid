@@ -1381,8 +1381,12 @@ impl Reactor {
         if self.handle_border_event(&event) {
             return;
         }
-        let Err(event) = self.handle_grid_motion_event(event) else { return };
-        let Err(event) = self.handle_grid_display_event(event) else { return };
+        let Err(event) = self.handle_grid_motion_event(event) else {
+            return;
+        };
+        let Err(event) = self.handle_grid_display_event(event) else {
+            return;
+        };
         let grid_motion = self.grid_motion_before(&event);
         let transient_count = self.transient_focus.windows.len();
         self.observe_transient_lifecycle(&event);

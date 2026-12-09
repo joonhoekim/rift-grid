@@ -98,9 +98,7 @@ impl LayoutEngine {
                     _ => EventResponse::default(),
                 }
             }
-            LayoutCommand::SendToGrid(grid) => {
-                self.send_to_grid(window_store, space, grid, None)
-            }
+            LayoutCommand::SendToGrid(grid) => self.send_to_grid(window_store, space, grid, None),
             LayoutCommand::SendWindowToGrid { window_id, grid } => {
                 self.send_to_grid(window_store, space, grid, Some(window_id))
             }
@@ -169,16 +167,12 @@ impl LayoutEngine {
     fn focus_recent_window(&mut self, window_store: &mut WindowStore) -> EventResponse {
         let current = self.focused_window;
         let target =
-            self.grid
-                .recent
-                .0
-                .iter()
-                .copied()
-                .filter(|&wid| Some(wid) != current)
-                .find_map(|wid| {
+            self.grid.recent.0.iter().copied().filter(|&wid| Some(wid) != current).find_map(
+                |wid| {
                     let workspace = window_store.workspace_for_window(wid)?;
                     Some((wid, self.workspaces.workspace_space(workspace)?, workspace))
-                });
+                },
+            );
         let Some((wid, target_space, workspace)) = target else {
             return EventResponse::default();
         };
@@ -212,7 +206,9 @@ impl LayoutEngine {
         let (w, h) = (area.w.max(1.0), area.h.max(1.0));
         tiles
             .into_iter()
-            .map(|(_, t)| CGRect::new(CGPoint::new(t.x / w, t.y / h), CGSize::new(t.w / w, t.h / h)))
+            .map(|(_, t)| {
+                CGRect::new(CGPoint::new(t.x / w, t.y / h), CGSize::new(t.w / w, t.h / h))
+            })
             .collect()
     }
 
@@ -429,7 +425,10 @@ mod tests {
         assert_eq!((shares[0].origin.x, shares[0].size.width), (0.0, 0.5));
         assert_eq!((shares[1].origin.x, shares[1].size.height), (0.5, 1.0));
         let corner = cell(&mut engine, 0);
-        assert!(engine.cell_tile_shares(space, corner).is_empty(), "an empty cell");
+        assert!(
+            engine.cell_tile_shares(space, corner).is_empty(),
+            "an empty cell"
+        );
 
         // Inside the cell, focus moves between tiles.
         let response = grid(
@@ -549,17 +548,9 @@ mod tests {
 
         // Inside the cell, by the tiles' sides.
         focus(&mut engine, &mut store, e);
-        let response = grid(
-            &mut engine,
-            &mut store,
-            LayoutCommand::Focus(Direction::Down),
-        );
+        let response = grid(&mut engine, &mut store, LayoutCommand::Focus(Direction::Down));
         assert_eq!(response.focus_window, Some(f));
-        let response = grid(
-            &mut engine,
-            &mut store,
-            LayoutCommand::Focus(Direction::Left),
-        );
+        let response = grid(&mut engine, &mut store, LayoutCommand::Focus(Direction::Left));
         assert_eq!(response.focus_window, Some(d));
         assert_eq!(engine.workspaces().active_workspace(space), Some(center));
 

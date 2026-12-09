@@ -273,8 +273,7 @@ impl MissionControlActor {
         let mut backgrounds = DesktopBackgrounds::default();
         backgrounds.sync(mtm, &tx, true);
         let wake = tx.clone();
-        if let Err(error) =
-            crate::ui::wallpaper::watch(move || wake.send(Event::WallpaperChanged))
+        if let Err(error) = crate::ui::wallpaper::watch(move || wake.send(Event::WallpaperChanged))
         {
             tracing::warn!(?error, "Wallpaper changes are not watched");
         }

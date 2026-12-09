@@ -16,6 +16,7 @@ use crate::layout_engine::systems::{self, LayoutSystemKind};
 
 mod grid;
 pub(crate) use grid::grid_dir;
+
 use crate::layout_engine::workspaces::WorkspaceLayoutState;
 use crate::layout_engine::{Direction, LayoutId, LayoutSystem};
 use crate::model::WindowStore;
@@ -1075,7 +1076,10 @@ impl WorkspaceStore {
             self.repair_activation(space);
             return;
         }
-        let count = self.settings.default_workspace_count.clamp(1, grid::workspace_cap(&self.settings));
+        let count = self
+            .settings
+            .default_workspace_count
+            .clamp(1, grid::workspace_cap(&self.settings));
         let selected = self
             .shown_before
             .remove(&space)

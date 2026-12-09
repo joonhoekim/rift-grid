@@ -32,13 +32,13 @@ mod applications;
 mod commands;
 mod editing;
 mod editors;
+mod grid_pages;
+mod grid_sidebar;
+mod grid_size;
 mod interface;
 mod interface_preview;
 mod key_chips;
 mod layouts;
-mod grid_pages;
-mod grid_size;
-mod grid_sidebar;
 mod pages;
 pub mod process;
 mod schema;
@@ -94,7 +94,11 @@ pub(super) const CATEGORIES: [(Category, &str, &str); 15] = [
     (Category::Layouts, "Layouts", "rectangle.split.2x2"),
     (Category::Workspaces, "Workspaces", "square.grid.2x2"),
     (Category::Grid, "Grid", "square.grid.3x3"),
-    (Category::Cells, "Cells", "arrow.up.and.down.and.arrow.left.and.right"),
+    (
+        Category::Cells,
+        "Cells",
+        "arrow.up.and.down.and.arrow.left.and.right",
+    ),
     (Category::Rules, "Rules", "line.3.horizontal.decrease"),
     (Category::Keyboard, "Keyboard", "keyboard"),
     (Category::Mouse, "Mouse & Trackpad", "computermouse"),

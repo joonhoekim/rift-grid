@@ -3532,8 +3532,7 @@ impl LayoutEngine {
         });
         // A window from before rift-grid restarted goes back to its cell, like a
         // persistence match below.
-        let returning =
-            !restored && self.return_to_remembered_cell(window_store, window_id, space);
+        let returning = !restored && self.return_to_remembered_cell(window_store, window_id, space);
         // A persistence match is an explicit restoration of the user's previous
         // workspace. App rules still control admission and other effects, but
         // their default placement must not relocate the window during restore.

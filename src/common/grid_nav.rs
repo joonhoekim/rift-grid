@@ -120,7 +120,11 @@ pub fn entered(rects: &[Rect], area: Rect, dir: Dir, along: f64) -> Option<usize
         Dir::Up => on(c.bottom(), area.bottom()),
     };
     let gap = |c: &Rect| {
-        let (from, to) = if dir.horizontal() { (c.y, c.bottom()) } else { (c.x, c.right()) };
+        let (from, to) = if dir.horizontal() {
+            (c.y, c.bottom())
+        } else {
+            (c.x, c.right())
+        };
         if along < from {
             from - along
         } else if along > to {
@@ -148,7 +152,11 @@ mod tests {
         assert_eq!(g.index(1, 2), Some(5));
         assert_eq!(g.index(2, 0), None);
         assert_eq!(g.beside(4, 1, 0), Some(5));
-        assert_eq!(g.beside(5, 1, 0), None, "the end of a row does not wrap to the next");
+        assert_eq!(
+            g.beside(5, 1, 0),
+            None,
+            "the end of a row does not wrap to the next"
+        );
         assert_eq!(g.beside(3, -1, 0), None);
         assert_eq!(g.towards(1, Dir::Down), Some(4));
         assert_eq!(g.towards(4, Dir::Down), None);
@@ -200,8 +208,15 @@ mod tests {
             Rect::new(600.0, 300.0, 600.0, 500.0),
         ];
         assert_eq!(neighbor(&rects, 0, Dir::Right), Some(2));
-        let apart = [Rect::new(0.0, 0.0, 600.0, 800.0), Rect::new(602.0, 0.0, 600.0, 800.0)];
-        assert_eq!(neighbor(&apart, 0, Dir::Right), None, "a gap is not a shared side");
+        let apart = [
+            Rect::new(0.0, 0.0, 600.0, 800.0),
+            Rect::new(602.0, 0.0, 600.0, 800.0),
+        ];
+        assert_eq!(
+            neighbor(&apart, 0, Dir::Right),
+            None,
+            "a gap is not a shared side"
+        );
     }
 
     #[test]
@@ -231,9 +246,18 @@ mod tests {
             Rect::new(-1440.5, 25.25, 720.25, 875.0),
             Rect::new(-720.25, 25.25, 720.25, 875.0),
         ];
-        assert_eq!(neighbor(&offset, 1, Dir::Left), Some(0), "on a display left of the main one");
         assert_eq!(
-            entered(&offset, Rect::new(-1440.5, 25.25, 1440.5, 875.0), Dir::Right, 0.0),
+            neighbor(&offset, 1, Dir::Left),
+            Some(0),
+            "on a display left of the main one"
+        );
+        assert_eq!(
+            entered(
+                &offset,
+                Rect::new(-1440.5, 25.25, 1440.5, 875.0),
+                Dir::Right,
+                0.0
+            ),
             Some(0)
         );
     }

@@ -153,7 +153,9 @@ impl Reactor {
             self.grid_motion_displays(&state.screens);
         }
         self.grid_motion_prefetch(settings.pan);
-        let Event::Command(Command::Layout(command)) = event else { return None };
+        let Event::Command(Command::Layout(command)) = event else {
+            return None;
+        };
         // Captures and timers report back through the reactor's own queue.
         if !(settings.pan || settings.map || settings.edge_glow)
             || self.channels.events_tx.is_none()
@@ -165,7 +167,9 @@ impl Reactor {
         }
         let space = self.command_context_space()?;
         let workspace = self.layout_manager.layout_engine.workspaces().active_workspace(space)?;
-        let windows = self.windows.workspace_windows(workspace)
+        let windows = self
+            .windows
+            .workspace_windows(workspace)
             .into_iter()
             .filter_map(|wid| self.windows.window(wid).map(|w| (wid, w.frame_monotonic)))
             .collect();
@@ -238,7 +242,11 @@ impl Reactor {
     /// The command ran: if it moved to another cell, show it. Runs before the
     /// windows are moved, so the screen still shows the cell left.
     pub(super) fn grid_motion_after(&mut self, before: Before) {
-        let Before { space, workspace: from, windows } = before;
+        let Before {
+            space,
+            workspace: from,
+            windows,
+        } = before;
         if let Some((space, side)) = self.layout_manager.layout_engine.take_grid_edge() {
             self.grid_motion_manager.hit_edge = true;
             if self.config.settings.grid.moves.edge_glow {
@@ -246,7 +254,9 @@ impl Reactor {
             }
         }
         let store = self.layout_manager.layout_engine.workspaces();
-        let Some(to) = store.active_workspace(space).filter(|&to| to != from) else { return };
+        let Some(to) = store.active_workspace(space).filter(|&to| to != from) else {
+            return;
+        };
         let ids = store.workspace_ids(space);
         let (Some(from_index), Some(to_index)) = (
             ids.iter().position(|&id| id == from),
@@ -262,7 +272,9 @@ impl Reactor {
         ) else {
             return;
         };
-        let Some(screen) = self.space_state.screen_by_space(space).cloned() else { return };
+        let Some(screen) = self.space_state.screen_by_space(space).cloned() else {
+            return;
+        };
         let step = if from_grid == to_grid {
             Step::Cells {
                 dx: to_cell.1 as isize - from_cell.1 as isize,
@@ -283,14 +295,14 @@ impl Reactor {
                 .enumerate()
                 .filter(|(i, _)| store.grid_of(*i) == Some(to_grid))
                 .collect::<Vec<_>>();
-            let rows = per_grid.iter().filter_map(|(i, _)| store.grid_cell(*i)).map(|c| c.0 + 1).max();
-            let cols = per_grid.iter().filter_map(|(i, _)| store.grid_cell(*i)).map(|c| c.1 + 1).max();
+            let rows =
+                per_grid.iter().filter_map(|(i, _)| store.grid_cell(*i)).map(|c| c.0 + 1).max();
+            let cols =
+                per_grid.iter().filter_map(|(i, _)| store.grid_cell(*i)).map(|c| c.1 + 1).max();
             if let (Some(rows), Some(columns)) = (rows, cols) {
                 let occupied = per_grid
                     .iter()
-                    .map(|&(_, &id)| {
-                        !self.windows.workspace_windows(id).is_empty()
-                    })
+                    .map(|&(_, &id)| !self.windows.workspace_windows(id).is_empty())
                     .collect();
                 let engine = &self.layout_manager.layout_engine;
                 let tiles =
@@ -334,7 +346,9 @@ impl Reactor {
     /// Light the `side` edge of the display `space` is on, a move having found
     /// no cell beyond it.
     fn show_grid_edge(&mut self, space: SpaceId, side: crate::layout_engine::Direction) {
-        let Some(screen) = self.space_state.screen_by_space(space).cloned() else { return };
+        let Some(screen) = self.space_state.screen_by_space(space).cloned() else {
+            return;
+        };
         let manager = &mut self.grid_motion_manager;
         manager.edge_generation += 1;
         let generation = manager.edge_generation;
@@ -384,15 +398,17 @@ impl Reactor {
         screen: &crate::sys::screen::ScreenInfo,
         carried: Vec<(WindowId, CGRect)>,
     ) {
-        if !self.grid_motion_manager.shareable.has_content() || !CGPreflightScreenCaptureAccess()
-        {
+        if !self.grid_motion_manager.shareable.has_content() || !CGPreflightScreenCaptureAccess() {
             self.grid_motion_manager.pan = None;
             self.grid_motion_manager.pending = None;
             return;
         }
         // A move during a slide carries it on; a slide still waiting starts now.
-        let going =
-            self.grid_motion_manager.pan.as_ref().is_some_and(|pan| pan.covers(screen.frame));
+        let going = self
+            .grid_motion_manager
+            .pan
+            .as_ref()
+            .is_some_and(|pan| pan.covers(screen.frame));
         if going {
             if let Some(earlier) = self.grid_motion_manager.pending.as_ref().map(|p| p.generation) {
                 self.run_pan(earlier);
@@ -408,7 +424,10 @@ impl Reactor {
         let bounds = CGDisplayBounds(display);
         let visible = screen.frame;
         let local = CGRect::new(
-            CGPoint::new(visible.origin.x - bounds.origin.x, visible.origin.y - bounds.origin.y),
+            CGPoint::new(
+                visible.origin.x - bounds.origin.x,
+                visible.origin.y - bounds.origin.y,
+            ),
             visible.size,
         );
         let sys_id = |reactor: &Self, wid: WindowId| {
@@ -437,8 +456,12 @@ impl Reactor {
         let windows = self.windows.workspace_windows(to);
         let manager = &self.grid_motion_manager;
         for wid in windows {
-            let Some(window) = self.windows.window(wid) else { continue };
-            let Some(id) = window.info.sys_id.map(|id| id.as_u32()) else { continue };
+            let Some(window) = self.windows.window(wid) else {
+                continue;
+            };
+            let Some(id) = window.info.sys_id.map(|id| id.as_u32()) else {
+                continue;
+            };
             let size = window.frame_monotonic.size;
             sizes.insert(id, size);
             // At one point a pixel unless asked for more: they are seen only in
@@ -574,7 +597,9 @@ impl Reactor {
         let captured = |id: Option<u32>, frame: CGRect| {
             id.and_then(|id| sizes.get(&id).copied()).unwrap_or(frame.size)
         };
-        let mut windows: Vec<(bool, CGRect, Option<Image>, CGSize)> = self.windows.workspace_windows(pending.workspace)
+        let mut windows: Vec<(bool, CGRect, Option<Image>, CGSize)> = self
+            .windows
+            .workspace_windows(pending.workspace)
             .into_iter()
             .filter(|wid| !pending.carried.iter().any(|(c, _)| c == wid))
             .filter_map(|wid| {
@@ -616,8 +641,14 @@ impl Reactor {
         let wallpaper = manager.shareable.wallpaper(pending.display, wallpaper_rect);
         let Some(pan) = manager.pan.as_mut() else { return };
         let shape = (pending.shape, pending.cell);
-        let duration =
-            pan.run(pending.step, shape, wallpaper.map(|w| &**w), &tiles, &carried, motion);
+        let duration = pan.run(
+            pending.step,
+            shape,
+            wallpaper.map(|w| &**w),
+            &tiles,
+            &carried,
+            motion,
+        );
         // The overlay fades out a moment after the slide, as windows shown again
         // redraw at their new size a moment after they arrive.
         let settled = Duration::from_secs_f64(duration) + REDRAW_WAIT;
@@ -649,7 +680,9 @@ impl Reactor {
 
     /// Handle the slide's and the map's own events, or hand `event` back.
     pub(super) fn handle_grid_motion_event(&mut self, event: Event) -> Result<(), Event> {
-        let Event::GridMotion(note) = event else { return Err(event) };
+        let Event::GridMotion(note) = event else {
+            return Err(event);
+        };
         let manager = &mut self.grid_motion_manager;
         match note {
             Note::Content(epoch, content) => {
@@ -727,13 +760,18 @@ impl Reactor {
                 };
                 for &(window, size) in &recapture.windows {
                     let send = send.clone();
-                    manager.shareable.window_capture(window, size, recapture.capture, move |image| {
-                        send(Note::Carried {
-                            generation,
-                            window,
-                            image: image.map(SendBox),
-                        })
-                    });
+                    manager.shareable.window_capture(
+                        window,
+                        size,
+                        recapture.capture,
+                        move |image| {
+                            send(Note::Carried {
+                                generation,
+                                window,
+                                image: image.map(SendBox),
+                            })
+                        },
+                    );
                 }
             }
             Note::Carried { generation, window, image } => {

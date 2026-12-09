@@ -82,7 +82,13 @@ impl EdgeGlow {
         window.set_resolution(scale)?;
         window.set_level(NSPopUpMenuWindowLevel as i32 + 1)?;
         let surface = WindowSurface::new_scaled(window.id(), root.bounds(), &root, scale)?;
-        let glow = Self { generation, frame, root, _surface: surface, _window: window };
+        let glow = Self {
+            generation,
+            frame,
+            root,
+            _surface: surface,
+            _window: window,
+        };
         glow.fade_in();
         glow._surface.flush();
         glow._window.order_above(None)?;
@@ -115,7 +121,12 @@ impl EdgeGlow {
         }
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        animate(&self.root, "opacity", &NSNumber::new_f64(0.0), FADE_IN * time_scale());
+        animate(
+            &self.root,
+            "opacity",
+            &NSNumber::new_f64(0.0),
+            FADE_IN * time_scale(),
+        );
         CATransaction::commit();
     }
 
@@ -125,7 +136,12 @@ impl EdgeGlow {
         CATransaction::setDisableActions(true);
         self.root.setOpacity(0.0);
         if time_scale() > 0.0 {
-            animate(&self.root, "opacity", &NSNumber::new_f64(1.0), FADE_OUT * time_scale());
+            animate(
+                &self.root,
+                "opacity",
+                &NSNumber::new_f64(1.0),
+                FADE_OUT * time_scale(),
+            );
         }
         CATransaction::commit();
         CATransaction::flush();
@@ -134,7 +150,12 @@ impl EdgeGlow {
 
 /// The strip along the `side` edge of `screen` that the light covers.
 fn edge_frame(screen: CGRect, side: Direction) -> CGRect {
-    let (x, y, w, h) = (screen.origin.x, screen.origin.y, screen.size.width, screen.size.height);
+    let (x, y, w, h) = (
+        screen.origin.x,
+        screen.origin.y,
+        screen.size.width,
+        screen.size.height,
+    );
     match side {
         Direction::Left => rect(x, y, DEPTH, h),
         Direction::Right => rect(x + w - DEPTH, y, DEPTH, h),

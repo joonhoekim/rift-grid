@@ -56,7 +56,11 @@ pub enum Note {
         /// Which displays it is of, and when it was asked for.
         asked: (u64, SystemTime),
     },
-    Window { generation: u64, window: u32, image: Option<SendBox<Image>> },
+    Window {
+        generation: u64,
+        window: u32,
+        image: Option<SendBox<Image>>,
+    },
     /// Start the slide with whatever captures have arrived.
     Start(u64),
     /// The slide is over: the windows are in place under it.
@@ -69,7 +73,11 @@ pub enum Note {
     /// Capture the carried windows again now that they have their new size.
     Recapture(u64),
     /// A carried window as it is at its new size.
-    Carried { generation: u64, window: u32, image: Option<SendBox<Image>> },
+    Carried {
+        generation: u64,
+        window: u32,
+        image: Option<SendBox<Image>>,
+    },
 }
 
 /// The slide's settings, for the Overview, which draws back the same way.
@@ -94,7 +102,10 @@ pub fn motion() -> Motion {
 /// The scale to capture windows at on a display of `backing` scale: one point
 /// a pixel, or the display's own with `full_resolution`.
 pub fn capture_scale(backing: f64) -> f64 {
-    let full = MOTION.lock().ok().is_some_and(|m| m.as_ref().is_some_and(|m| m.full_resolution));
+    let full = MOTION
+        .lock()
+        .ok()
+        .is_some_and(|m| m.as_ref().is_some_and(|m| m.full_resolution));
     if full { backing.max(1.0) } else { 1.0 }
 }
 
@@ -134,9 +145,7 @@ pub fn set_time_scale(scale: f64) {
     TIME_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
-pub fn time_scale() -> f64 {
-    f64::from_bits(TIME_SCALE.load(std::sync::atomic::Ordering::Relaxed))
-}
+pub fn time_scale() -> f64 { f64::from_bits(TIME_SCALE.load(std::sync::atomic::Ordering::Relaxed)) }
 
 /// The space between cells as the screen slides past them.
 const GAP: f64 = 28.0;
@@ -177,7 +186,11 @@ impl Shareable {
     /// Whether what was fetched is older than `age`, and nothing is on its way.
     pub fn wants(&self, age: Duration) -> bool {
         // With no list at all there are no slides: ask again soon.
-        let age = if self.content.is_some() { age } else { age.min(RETRY) };
+        let age = if self.content.is_some() {
+            age
+        } else {
+            age.min(RETRY)
+        };
         !self.fetching && self.fetched.is_none_or(|at| at.elapsed() >= age)
     }
 
@@ -296,22 +309,25 @@ impl Shareable {
 
     /// The wallpaper behind the display's `rect`, kept from an earlier capture.
     pub fn wallpaper(&self, display: u32, rect: CGRect) -> Option<&Image> {
-        self.wallpapers.get(&display).filter(|(r, ..)| *r == rect).map(|(_, image, _)| image)
+        self.wallpapers
+            .get(&display)
+            .filter(|(r, ..)| *r == rect)
+            .map(|(_, image, _)| image)
     }
 
     /// Whether the display's wallpaper is from before the latest change.
     /// Not right after one was asked for, which may have failed.
     pub fn wallpaper_outdated(&self, display: u32) -> bool {
-        self.asked.get(&display).is_none_or(|at| at.elapsed() >= RETRY) && self.wallpapers.get(&display).is_some_and(|(_, _, taken)| {
-            wallpaper::outdated(*taken, wallpaper::changed_at(None), SystemTime::now())
-        })
+        self.asked.get(&display).is_none_or(|at| at.elapsed() >= RETRY)
+            && self.wallpapers.get(&display).is_some_and(|(_, _, taken)| {
+                wallpaper::outdated(*taken, wallpaper::changed_at(None), SystemTime::now())
+            })
     }
 
     /// Whether the display's wallpaper is worth capturing again.
     pub fn wants_wallpaper(&self, display: u32, rect: CGRect) -> bool {
         self.wallpapers.get(&display).is_none_or(|(r, _, taken)| {
-            *r != rect
-                || wallpaper::stale(*taken, wallpaper::changed_at(None), SystemTime::now())
+            *r != rect || wallpaper::stale(*taken, wallpaper::changed_at(None), SystemTime::now())
         })
     }
 
@@ -340,7 +356,9 @@ impl Shareable {
         scale: f64,
         send: impl Fn(Note) + Send + 'static,
     ) -> bool {
-        let Some(sc_display) = self.display(display) else { return false };
+        let Some(sc_display) = self.display(display) else {
+            return false;
+        };
         let Some(content) = &self.content else { return false };
         let frame = unsafe { sc_display.frame() };
         // The Dock draws each display's wallpaper in a window below everything.
@@ -370,7 +388,12 @@ impl Shareable {
         let asked = (self.epoch, SystemTime::now());
         let callback = RcBlock::new(move |image: *mut CGImage, _: *mut NSError| {
             let image = std::ptr::NonNull::new(image).map(|i| unsafe { CFRetained::retain(i) });
-            send(Note::Wallpaper { display, rect, image: image.map(SendBox), asked });
+            send(Note::Wallpaper {
+                display,
+                rect,
+                image: image.map(SendBox),
+                asked,
+            });
         });
         unsafe {
             SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
@@ -425,7 +448,9 @@ impl Shareable {
         scale: f64,
         done: impl Fn(Option<Image>) + Send + 'static,
     ) -> bool {
-        let Some(sc_window) = self.window(window) else { return false };
+        let Some(sc_window) = self.window(window) else {
+            return false;
+        };
         let filter = unsafe {
             SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &sc_window)
         };
@@ -754,7 +779,13 @@ impl Pan {
                 self.world.addSublayer(&to);
                 let lean = if forward { 0.94 } else { 1.06 };
                 animate_with(&to, "opacity", &NSNumber::new_f64(0.0), duration, &timing);
-                animate_with(&to, "transform.scale", &NSNumber::new_f64(lean), duration, &timing);
+                animate_with(
+                    &to,
+                    "transform.scale",
+                    &NSNumber::new_f64(lean),
+                    duration,
+                    &timing,
+                );
             }
         }
         for (window, layer, from) in moving {
@@ -834,7 +865,12 @@ impl Pan {
         layer
     }
 
-    fn tile_layer(&self, frame: CGRect, image: Option<&CGImage>, captured: CGSize) -> Retained<CALayer> {
+    fn tile_layer(
+        &self,
+        frame: CGRect,
+        image: Option<&CGImage>,
+        captured: CGSize,
+    ) -> Retained<CALayer> {
         let layer = CALayer::layer();
         layer.setFrame(frame);
         layer.setContentsScale(self.scale);
@@ -896,7 +932,10 @@ fn animate_with(
     duration: f64,
     timing: &CAMediaTimingFunction,
 ) {
-    layer.addAnimation_forKey(&basic(key, from, duration, timing), Some(&NSString::from_str(key)));
+    layer.addAnimation_forKey(
+        &basic(key, from, duration, timing),
+        Some(&NSString::from_str(key)),
+    );
 }
 
 /// `key` from `from` over `duration`, along `timing`.
@@ -917,8 +956,11 @@ fn basic(
 /// `key` from `from` on a spring that looks settled after `duration`; it runs
 /// on until it is still.
 fn spring_animation(key: &str, from: &AnyObject, duration: f64) -> Retained<CABasicAnimation> {
-    let animation =
-        CASpringAnimation::initWithPerceptualDuration_bounce(CASpringAnimation::alloc(), duration, 0.2);
+    let animation = CASpringAnimation::initWithPerceptualDuration_bounce(
+        CASpringAnimation::alloc(),
+        duration,
+        0.2,
+    );
     animation.setKeyPath(Some(&NSString::from_str(key)));
     unsafe { animation.setFromValue(Some(from)) };
     animation.setDuration(animation.settlingDuration());
@@ -978,7 +1020,10 @@ fn draw_tiles(cell: &CALayer, tiles: &[CGRect]) {
     // list changes the list under the enumeration, which panics.
     unsafe { cell.setSublayers(None) };
     let size = cell.bounds().size;
-    let (w, h) = (size.width - 2.0 * HUD_TILE_INSET, size.height - 2.0 * HUD_TILE_INSET);
+    let (w, h) = (
+        size.width - 2.0 * HUD_TILE_INSET,
+        size.height - 2.0 * HUD_TILE_INSET,
+    );
     for tile in tiles {
         let x0 = HUD_TILE_INSET + (tile.origin.x * w).round();
         let y0 = HUD_TILE_INSET + (tile.origin.y * h).round();
@@ -986,7 +1031,12 @@ fn draw_tiles(cell: &CALayer, tiles: &[CGRect]) {
         let y1 = HUD_TILE_INSET + ((tile.origin.y + tile.size.height) * h).round();
         let layer = CALayer::layer();
         // Half a point in on each side leaves a point between neighbours.
-        layer.setFrame(rect(x0 + 0.5, y0 + 0.5, (x1 - x0 - 1.0).max(1.0), (y1 - y0 - 1.0).max(1.0)));
+        layer.setFrame(rect(
+            x0 + 0.5,
+            y0 + 0.5,
+            (x1 - x0 - 1.0).max(1.0),
+            (y1 - y0 - 1.0).max(1.0),
+        ));
         layer.setCornerRadius(1.5);
         layer.setContentsScale(cell.contentsScale());
         layer.setBackgroundColor(Some(&color(1.0, 1.0, 1.0, 0.55)));
@@ -1133,15 +1183,17 @@ impl Hud {
 
     /// The ring round cell `(row, column)`, just outside it.
     fn cell_frame(&self, (row, column): (usize, usize)) -> CGRect {
-        self.cells.get(row * self.shape.1 + column).map_or_else(CGRect::default, |cell| {
-            let f = cell.frame();
-            rect(
-                f.origin.x - HUD_RING,
-                f.origin.y - HUD_RING,
-                f.size.width + 2.0 * HUD_RING,
-                f.size.height + 2.0 * HUD_RING,
-            )
-        })
+        self.cells
+            .get(row * self.shape.1 + column)
+            .map_or_else(CGRect::default, |cell| {
+                let f = cell.frame();
+                rect(
+                    f.origin.x - HUD_RING,
+                    f.origin.y - HUD_RING,
+                    f.size.width + 2.0 * HUD_RING,
+                    f.size.height + 2.0 * HUD_RING,
+                )
+            })
     }
 
     fn draw(&mut self, view: &HudView, first: bool) {
@@ -1197,7 +1249,12 @@ impl Hud {
         self.root.setOpacity(0.0);
         // A zero duration would be Core Animation's default, not none.
         if time_scale() > 0.0 {
-            animate(&self.root, "opacity", &NSNumber::new_f64(1.0), 0.18 * time_scale());
+            animate(
+                &self.root,
+                "opacity",
+                &NSNumber::new_f64(1.0),
+                0.18 * time_scale(),
+            );
         }
         CATransaction::commit();
         CATransaction::flush();

@@ -8,15 +8,13 @@ use cgs::compositor::{
     CgsWindow, CgsWindowError, WindowSurface, WindowTransaction, with_disabled_actions,
 };
 use objc2::rc::Retained;
-use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2::runtime::AnyObject;
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColor, CGColorSpace, CGContext,
-    CGImage, CGImageAlphaInfo, CGMutablePath,
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColor, CGColorSpace, CGContext, CGImage,
+    CGImageAlphaInfo, CGMutablePath,
 };
-use objc2_quartz_core::{
-    CALayer, CAMediaTimingFunction, CAShapeLayer, CATransaction,
-};
+use objc2_quartz_core::{CALayer, CAMediaTimingFunction, CAShapeLayer, CATransaction};
 use tracing::warn;
 
 use crate::common::collections::{HashMap, HashSet};
@@ -109,11 +107,21 @@ impl BorderStyle {
     }
 
     fn color(&self, focused: bool) -> Option<Rgba> {
-        if focused { Some(self.active) } else { self.inactive }
+        if focused {
+            Some(self.active)
+        } else {
+            self.inactive
+        }
     }
 
     /// Room around the ring for the glow to fade out in.
-    pub(crate) fn pad(&self) -> f64 { if self.glow { self.glow_radius * 2.0 } else { 0.0 } }
+    pub(crate) fn pad(&self) -> f64 {
+        if self.glow {
+            self.glow_radius * 2.0
+        } else {
+            0.0
+        }
+    }
 
     /// The ring around a window, in the same coordinates as the window.
     pub fn ring_around(&self, window: CGRect) -> CGRect {
@@ -144,7 +152,10 @@ impl BorderStyle {
         let pad = self.pad();
         CGRect::new(
             CGPoint::new(pad, pad),
-            CGSize::new(frame.size.width + 2.0 * self.width, frame.size.height + 2.0 * self.width),
+            CGSize::new(
+                frame.size.width + 2.0 * self.width,
+                frame.size.height + 2.0 * self.width,
+            ),
         )
     }
 }
@@ -167,7 +178,9 @@ fn glow_image(style: &BorderStyle, color: Rgba) -> Option<(CFRetained<CGImage>, 
     }
     let key = format!("{:?}", (color, style.width, style.radius, style.glow_radius));
     if let Some(hit) = CACHE.with_borrow(|c| {
-        c.as_ref().filter(|(k, ..)| *k == key).map(|(_, image, corner)| (image.clone(), *corner))
+        c.as_ref()
+            .filter(|(k, ..)| *k == key)
+            .map(|(_, image, corner)| (image.clone(), *corner))
     }) {
         return Some(hit);
     }
@@ -278,7 +291,11 @@ impl Ring {
     }
 
     fn outer_radius(style: &BorderStyle, ring: CGRect) -> f64 {
-        if style.radius > 0.0 { corner(ring, style.radius + style.width) } else { 0.0 }
+        if style.radius > 0.0 {
+            corner(ring, style.radius + style.width)
+        } else {
+            0.0
+        }
     }
 
     /// Draw the ring around `window`, in this surface's coordinates. With `slide`,
@@ -413,9 +430,8 @@ fn without_shadow(window: &CgsWindow) {
     let key = objc2_foundation::NSString::from_str("com.apple.WindowShadowDensity");
     let none = objc2_foundation::NSNumber::new_i64(0);
     let properties = objc2_foundation::NSDictionary::from_slices(&[&*key], &[&*none]);
-    let result = unsafe {
-        CGSWindowSetShadowProperties(window.id(), Retained::as_ptr(&properties).cast())
-    };
+    let result =
+        unsafe { CGSWindowSetShadowProperties(window.id(), Retained::as_ptr(&properties).cast()) };
     if result != 0 {
         warn!(result, "Border window keeps its shadow");
     }
@@ -449,9 +465,7 @@ impl Band {
     }
 
     /// The band's layers draw in canvas coordinates; its root shows its part.
-    fn show_rect(&self) {
-        with_disabled_actions(|| self.ring.root.setBounds(self.rect));
-    }
+    fn show_rect(&self) { with_disabled_actions(|| self.ring.root.setBounds(self.rect)); }
 }
 
 /// An unfocused window's border: bands around the window, ordered just above it.
@@ -463,7 +477,10 @@ struct Border {
 }
 
 fn shifted(rect: CGRect, by: CGPoint) -> CGRect {
-    CGRect::new(CGPoint::new(rect.origin.x + by.x, rect.origin.y + by.y), rect.size)
+    CGRect::new(
+        CGPoint::new(rect.origin.x + by.x, rect.origin.y + by.y),
+        rect.size,
+    )
 }
 
 fn local(rect: CGRect, origin: CGPoint) -> CGRect {
@@ -477,7 +494,12 @@ impl Border {
             .into_iter()
             .map(|rect| Band::new(canvas, rect))
             .collect::<Result<_, _>>()?;
-        let border = Self { bands, canvas, target, visible: true };
+        let border = Self {
+            bands,
+            canvas,
+            target,
+            visible: true,
+        };
         border.draw(style);
         border.order()?;
         Ok(border)
@@ -532,7 +554,11 @@ impl Border {
                 let transaction = WindowTransaction::new()?;
                 for (band, rect) in self.bands.iter_mut().zip(rects) {
                     band.rect = rect;
-                    transaction.set_rounded_frame(&band.window, shifted(rect, canvas.origin), 0.0)?;
+                    transaction.set_rounded_frame(
+                        &band.window,
+                        shifted(rect, canvas.origin),
+                        0.0,
+                    )?;
                     band.surface.set_bounds_in(
                         &transaction,
                         CGRect::new(CGPoint::new(0.0, 0.0), rect.size),
@@ -629,7 +655,13 @@ impl Slider {
         self.surface.flush();
         self.window.set_alpha(1.0)?;
         self.window.order_above(Some(to.window.as_u32()))?;
-        self.ring.draw(style, local(to.frame, canvas.origin), color, true, Some(duration));
+        self.ring.draw(
+            style,
+            local(to.frame, canvas.origin),
+            color,
+            true,
+            Some(duration),
+        );
         self.surface.flush();
         Ok(())
     }
@@ -639,9 +671,7 @@ impl Slider {
         self.ring.on_screen(style).map(|r| shifted(r, self.canvas.origin))
     }
 
-    fn hide(&self) {
-        let _ = self.window.set_alpha(0.0);
-    }
+    fn hide(&self) { let _ = self.window.set_alpha(0.0); }
 }
 
 fn union(a: CGRect, b: CGRect) -> CGRect {
@@ -663,7 +693,14 @@ struct FocusBorder {
 }
 
 impl FocusBorder {
-    fn new() -> Self { Self { border: None, slider: None, sliding: None, generation: 0 } }
+    fn new() -> Self {
+        Self {
+            border: None,
+            slider: None,
+            sliding: None,
+            generation: 0,
+        }
+    }
 
     fn target(&self) -> Option<&BorderTarget> { self.border.as_ref().map(|b| &b.target) }
 
@@ -690,7 +727,10 @@ impl FocusBorder {
             (_, _, Some(previous)) => Some(style.ring_around(previous.frame)),
             _ => None,
         };
-        if moved_on && duration > 0.0 && let Some(from) = from {
+        if moved_on
+            && duration > 0.0
+            && let Some(from) = from
+        {
             let canvas = style.canvas(target.frame);
             let slider = match &mut self.slider {
                 Some(slider) => slider,
@@ -709,7 +749,10 @@ impl FocusBorder {
             self.generation = self.generation.wrapping_add(1);
             self.sliding = Some(self.generation);
             // A little past the slide, so the last frame has landed.
-            return Ok(Some((self.generation, style.animation + std::time::Duration::from_millis(40))));
+            return Ok(Some((
+                self.generation,
+                style.animation + std::time::Duration::from_millis(40),
+            )));
         }
         match &mut self.border {
             Some(border) => border.update(style, target, reorder || moved_on)?,
@@ -739,7 +782,11 @@ impl FocusBorder {
     }
 
     fn settle(&mut self, generation: u64) -> Result<(), CgsWindowError> {
-        if self.sliding == Some(generation) { self.land() } else { Ok(()) }
+        if self.sliding == Some(generation) {
+            self.land()
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -757,7 +804,13 @@ pub struct Borders {
 }
 
 impl Default for Borders {
-    fn default() -> Self { Self { style: None, borders: HashMap::default(), focus: FocusBorder::new() } }
+    fn default() -> Self {
+        Self {
+            style: None,
+            borders: HashMap::default(),
+            focus: FocusBorder::new(),
+        }
+    }
 }
 
 // Owned by the reactor and only touched on its thread, as DragPreview is.
@@ -832,13 +885,23 @@ mod tests {
 
     #[test]
     fn colors_read_as_janky_borders_and_css_write_them() {
-        assert_eq!(parse_color("0xffb4befe"), Some([180.0 / 255.0, 190.0 / 255.0, 254.0 / 255.0, 1.0]));
+        assert_eq!(
+            parse_color("0xffb4befe"),
+            Some([180.0 / 255.0, 190.0 / 255.0, 254.0 / 255.0, 1.0])
+        );
         assert_eq!(parse_color("0x80000000"), Some([0.0, 0.0, 0.0, 128.0 / 255.0]));
         assert_eq!(parse_color("#ff0000"), Some([1.0, 0.0, 0.0, 1.0]));
         assert_eq!(parse_color("#00ff0080"), Some([0.0, 1.0, 0.0, 128.0 / 255.0]));
-        assert_eq!(format_color([180.0 / 255.0, 190.0 / 255.0, 254.0 / 255.0, 1.0]), "0xffb4befe");
+        assert_eq!(
+            format_color([180.0 / 255.0, 190.0 / 255.0, 254.0 / 255.0, 1.0]),
+            "0xffb4befe"
+        );
         for text in ["0xffb4befe", "0x80123456"] {
-            assert_eq!(format_color(parse_color(text).unwrap()), text, "a picked color reads back");
+            assert_eq!(
+                format_color(parse_color(text).unwrap()),
+                text,
+                "a picked color reads back"
+            );
         }
         for bad in ["", "red", "0xfff", "#12345", "0xgg000000"] {
             assert_eq!(parse_color(bad), None, "{bad}");
@@ -847,23 +910,45 @@ mod tests {
 
     #[test]
     fn the_ring_sits_outside_the_window_with_room_for_the_glow() {
-        let settings = BorderSettings { border: true, border_width: 5.0, ..BorderSettings::default() };
+        let settings = BorderSettings {
+            border: true,
+            border_width: 5.0,
+            ..BorderSettings::default()
+        };
         let style = BorderStyle::new(&settings);
         let frame = CGRect::new(CGPoint::new(100.0, 50.0), CGSize::new(800.0, 600.0));
         // Width 5, and twice the glow's 12 around it for the glow to fade out.
-        assert_eq!(style.canvas(frame), CGRect::new(CGPoint::new(71.0, 21.0), CGSize::new(858.0, 658.0)));
-        assert_eq!(style.ring(frame), CGRect::new(CGPoint::new(24.0, 24.0), CGSize::new(810.0, 610.0)));
+        assert_eq!(
+            style.canvas(frame),
+            CGRect::new(CGPoint::new(71.0, 21.0), CGSize::new(858.0, 658.0))
+        );
+        assert_eq!(
+            style.ring(frame),
+            CGRect::new(CGPoint::new(24.0, 24.0), CGSize::new(810.0, 610.0))
+        );
         // The ring's inner edge, and the hole the glow leaves, are the window's edge.
         let (ring, canvas, hole) = (style.ring(frame), style.canvas(frame), style.hole(frame));
         assert_eq!(canvas.origin.x + ring.origin.x + style.width, frame.origin.x);
         assert_eq!(canvas.origin.y + ring.origin.y + style.width, frame.origin.y);
-        assert_eq!((canvas.origin.x + hole.origin.x, hole.size), (frame.origin.x, frame.size));
+        assert_eq!(
+            (canvas.origin.x + hole.origin.x, hole.size),
+            (frame.origin.x, frame.size)
+        );
 
-        let plain = BorderStyle::new(&BorderSettings { glow: false, ..settings.clone() });
-        assert_eq!(plain.canvas(frame), CGRect::new(CGPoint::new(95.0, 45.0), CGSize::new(810.0, 610.0)));
+        let plain = BorderStyle::new(&BorderSettings {
+            glow: false,
+            ..settings.clone()
+        });
+        assert_eq!(
+            plain.canvas(frame),
+            CGRect::new(CGPoint::new(95.0, 45.0), CGSize::new(810.0, 610.0))
+        );
 
         assert_eq!(style.color(true), Some(style.active));
-        let none = BorderStyle::new(&BorderSettings { unfocused_color: String::new(), ..settings });
+        let none = BorderStyle::new(&BorderSettings {
+            unfocused_color: String::new(),
+            ..settings
+        });
         assert_eq!(none.color(false), None, "no unfocused borders");
 
         // Corners never exceed half a side, which CoreGraphics rejects.
@@ -877,13 +962,19 @@ mod tests {
         let rect = |x, y, w, h| CGRect::new(CGPoint::new(x, y), CGSize::new(w, h));
         let style = BorderStyle::new(&BorderSettings::default());
         assert_eq!(style.width, 2.0);
-        assert_eq!(style.ring_around(rect(10.0, 20.0, 100.0, 50.0)), rect(8.0, 18.0, 104.0, 54.0));
+        assert_eq!(
+            style.ring_around(rect(10.0, 20.0, 100.0, 50.0)),
+            rect(8.0, 18.0, 104.0, 54.0)
+        );
         // A window on a display left of the main one, drawn in that display's overlay.
         let display = rect(-1440.0, 0.0, 1440.0, 900.0);
         let window = local(rect(-1000.0, 100.0, 400.0, 300.0), display.origin);
         assert_eq!(window, rect(440.0, 100.0, 400.0, 300.0));
         assert_eq!(style.animation, std::time::Duration::from_millis(180));
-        let still = BorderStyle::new(&BorderSettings { animation_ms: 0.0, ..BorderSettings::default() });
+        let still = BorderStyle::new(&BorderSettings {
+            animation_ms: 0.0,
+            ..BorderSettings::default()
+        });
         assert!(still.animation.is_zero(), "0 moves the border at once");
     }
 
@@ -897,11 +988,17 @@ mod tests {
         let parts = bands(canvas, 43.0);
         assert_eq!(parts.len(), 4);
         let area: f64 = parts.iter().map(|r| r.size.width * r.size.height).sum();
-        assert_eq!(area, 1000.0 * 600.0 - 914.0 * 514.0, "everything but the middle, once");
+        assert_eq!(
+            area,
+            1000.0 * 600.0 - 914.0 * 514.0,
+            "everything but the middle, once"
+        );
         assert_eq!(parts[0], rect(0.0, 0.0, 1000.0, 43.0));
         assert_eq!(parts[3], rect(957.0, 43.0, 43.0, 514.0));
         // A window too small for bands to part is one band.
-        assert_eq!(bands(CGSize::new(80.0, 600.0), 43.0), vec![rect(0.0, 0.0, 80.0, 600.0)]);
+        assert_eq!(bands(CGSize::new(80.0, 600.0), 43.0), vec![rect(
+            0.0, 0.0, 80.0, 600.0
+        )]);
     }
 
     #[test]
@@ -910,8 +1007,15 @@ mod tests {
         let area = |rs: &[CGRect]| rs.iter().map(|r| r.size.width * r.size.height).sum::<f64>();
         let base = rect(0.0, 0.0, 100.0, 100.0);
         assert_eq!(subtract(base, &[]), vec![base]);
-        assert_eq!(subtract(base, &[rect(200.0, 0.0, 10.0, 10.0)]), vec![base], "apart");
-        assert!(subtract(base, &[rect(-10.0, -10.0, 200.0, 200.0)]).is_empty(), "all covered");
+        assert_eq!(
+            subtract(base, &[rect(200.0, 0.0, 10.0, 10.0)]),
+            vec![base],
+            "apart"
+        );
+        assert!(
+            subtract(base, &[rect(-10.0, -10.0, 200.0, 200.0)]).is_empty(),
+            "all covered"
+        );
         let hole = subtract(base, &[rect(25.0, 25.0, 50.0, 50.0)]);
         assert_eq!(area(&hole), 10000.0 - 2500.0);
         // Overlapping holes are not counted twice, and the pieces never overlap.
@@ -919,8 +1023,10 @@ mod tests {
         assert_eq!(area(&two), 10000.0 - (3600.0 + 3600.0 - 400.0));
         for (i, a) in two.iter().enumerate() {
             for b in &two[i + 1..] {
-                let overlap_w = (a.origin.x + a.size.width).min(b.origin.x + b.size.width) - a.origin.x.max(b.origin.x);
-                let overlap_h = (a.origin.y + a.size.height).min(b.origin.y + b.size.height) - a.origin.y.max(b.origin.y);
+                let overlap_w = (a.origin.x + a.size.width).min(b.origin.x + b.size.width)
+                    - a.origin.x.max(b.origin.x);
+                let overlap_h = (a.origin.y + a.size.height).min(b.origin.y + b.size.height)
+                    - a.origin.y.max(b.origin.y);
                 assert!(overlap_w <= 0.0 || overlap_h <= 0.0);
             }
         }

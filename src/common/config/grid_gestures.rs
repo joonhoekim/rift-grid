@@ -12,10 +12,16 @@ use crate::layout_engine::Direction;
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone, ConfigSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GridGestureSettings {
-    #[serde(default = "SwipeActions::three", deserialize_with = "three_over_defaults")]
+    #[serde(
+        default = "SwipeActions::three",
+        deserialize_with = "three_over_defaults"
+    )]
     #[setting(ignore)]
     pub three: SwipeActions,
-    #[serde(default = "SwipeActions::four", deserialize_with = "four_over_defaults")]
+    #[serde(
+        default = "SwipeActions::four",
+        deserialize_with = "four_over_defaults"
+    )]
     #[setting(ignore)]
     pub four: SwipeActions,
 }

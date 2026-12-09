@@ -395,7 +395,10 @@ impl AppLifecycle {
                     && self.retries.get(pid).is_none_or(|retry| retry.at <= now)
             })
             .collect();
-        AppSync { attach, ended: self.ended(running) }
+        AppSync {
+            attach,
+            ended: self.ended(running),
+        }
     }
 }
 
@@ -714,13 +717,19 @@ impl WmController {
     /// runs it whenever called; otherwise at most once per `SYNC_INTERVAL`.
     fn sync_apps(&mut self, now: bool) {
         let at = Instant::now();
-        if !now && self.synced_at.is_some_and(|last| at.saturating_duration_since(last) < SYNC_INTERVAL)
+        if !now
+            && self
+                .synced_at
+                .is_some_and(|last| at.saturating_duration_since(last) < SYNC_INTERVAL)
         {
             return;
         }
         self.synced_at = Some(at);
-        let attachable =
-            if self.discovered { sys::app::regular_apps().collect() } else { Vec::new() };
+        let attachable = if self.discovered {
+            sys::app::regular_apps().collect()
+        } else {
+            Vec::new()
+        };
         let own = std::process::id() as pid_t;
         let sync = self.apps.sync(attachable, sys::app::is_running, own, at);
         for pid in sync.ended {
@@ -978,7 +987,10 @@ mod app_lifecycle_tests {
         let start = Instant::now();
 
         let (handle, _rx) = apps.reserve(42, info(), AppDiscoverySource::Process).unwrap();
-        assert!(apps.is_active(42, &handle), "it gave up; it was not asked to stop");
+        assert!(
+            apps.is_active(42, &handle),
+            "it gave up; it was not asked to stop"
+        );
         assert!(apps.exited(42, &handle).is_some());
         let first = apps.attach_failed(42, start);
 
@@ -1039,7 +1051,10 @@ mod app_lifecycle_tests {
         // window); 4 runs and may be attached.
         let sync = apps.sync(vec![(4, ())], |pid| pid == 3 || pid == 4, own, now);
         assert_eq!(sync.ended, vec![2]);
-        assert_eq!(sync.attach.into_iter().map(|(pid, _)| pid).collect::<Vec<_>>(), vec![4]);
+        assert_eq!(
+            sync.attach.into_iter().map(|(pid, _)| pid).collect::<Vec<_>>(),
+            vec![4]
+        );
     }
 
     #[test]

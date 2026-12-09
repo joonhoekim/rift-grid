@@ -3,25 +3,23 @@
 
 use std::borrow::Cow;
 
-use objc2_app_kit::NSColor;
-use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_core_graphics::CGContext;
-
 use objc2::Message;
 use objc2::rc::Retained;
-use objc2_app_kit::NSMenuItem;
+use objc2_app_kit::{NSColor, NSMenuItem};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_graphics::CGContext;
 
 use super::{
     CachedTextLine, MenuActionHandler, MenuIcon, MenuIconLayout, SEPARATOR_SPACING,
     WorkspaceRenderInput, add_rounded_rect, make_menu_item, set_menu_item_checked,
     set_menu_item_hotkey,
 };
+use crate::actor::menu_bar::{DisplayWorkspaces, Workspace};
 use crate::actor::reactor;
 use crate::actor::wm_controller::WmCommand;
+use crate::common::config::{GridMaps, MenuBarSettings};
 use crate::layout_engine::LayoutCommand;
 use crate::sys::hotkey::Hotkey;
-use crate::actor::menu_bar::{DisplayWorkspaces, Workspace};
-use crate::common::config::{GridMaps, MenuBarSettings};
 
 const GRID_MAP_CELL_WIDTH: f64 = 5.0;
 const GRID_MAP_CELL_HEIGHT: f64 = 4.0;
@@ -102,10 +100,7 @@ pub(super) fn label(
     settings: &MenuBarSettings,
 ) -> Cow<'static, str> {
     let active = active_grid(display);
-    let others = display
-        .workspaces
-        .iter()
-        .any(|w| w.grid != active && w.window_count > 0);
+    let others = display.workspaces.iter().any(|w| w.grid != active && w.window_count > 0);
     let numbered = match maps() {
         GridMaps::All | GridMaps::Displays => workspace.grid,
         GridMaps::Current => active.filter(|_| others),
@@ -135,25 +130,34 @@ pub(super) fn build_grid_layout(
         }
     }
     let shape = |group: &[&WorkspaceRenderInput<'_>]| {
-        group.iter().filter_map(|input| input.grid_cell).fold((0, 0), |(rows, columns), (r, c)| {
-            (rows.max(r + 1), columns.max(c + 1))
-        })
+        group
+            .iter()
+            .filter_map(|input| input.grid_cell)
+            .fold((0, 0), |(rows, columns), (r, c)| {
+                (rows.max(r + 1), columns.max(c + 1))
+            })
     };
     // Grids of more than three rows shrink to fit the bar, keeping their cells'
     // shape.
     let tallest = groups.iter().map(|group| shape(group).0).max().unwrap_or(0) as f64;
     let natural = tallest * GRID_MAP_CELL_HEIGHT + (tallest - 1.0).max(0.0) * GRID_MAP_GAP;
-    let displays =
-        groups.windows(2).filter(|w| (w[0][0].display_uuid, w[0][0].space) != (w[1][0].display_uuid, w[1][0].space)).count();
+    let displays = groups
+        .windows(2)
+        .filter(|w| (w[0][0].display_uuid, w[0][0].space) != (w[1][0].display_uuid, w[1][0].space))
+        .count();
     let framed = displays > 0 && maps() == GridMaps::Displays;
     let pad = if framed { FRAME_PAD } else { CGSize::ZERO };
     // A frame takes its padding from the tallest maps, so it stays in the bar.
     let fit = (GRID_MAP_MAX_HEIGHT / natural)
         .clamp(GRID_MAP_SMALLEST, 1.0)
         .min((FRAMED_MAX_HEIGHT - 2.0 * pad.height) / natural);
-    let (cell_width, cell_height, gap) =
-        (GRID_MAP_CELL_WIDTH * fit, GRID_MAP_CELL_HEIGHT * fit, GRID_MAP_GAP * fit);
-    let extent = |count: usize, cell: f64| cell.mul_add(count as f64, count.saturating_sub(1) as f64 * gap);
+    let (cell_width, cell_height, gap) = (
+        GRID_MAP_CELL_WIDTH * fit,
+        GRID_MAP_CELL_HEIGHT * fit,
+        GRID_MAP_GAP * fit,
+    );
+    let extent =
+        |count: usize, cell: f64| cell.mul_add(count as f64, count.saturating_sub(1) as f64 * gap);
     let height = groups
         .iter()
         .map(|group| extent(shape(group).0, cell_height))
@@ -165,7 +169,10 @@ pub(super) fn build_grid_layout(
     let mut grid_frames = Vec::new();
     let mut frame_start = 0.0;
     let frame = |start: f64, end: f64| {
-        CGRect::new(CGPoint::new(start, 0.0), CGSize::new(end - start, height + 2.0 * pad.height))
+        CGRect::new(
+            CGPoint::new(start, 0.0),
+            CGSize::new(end - start, height + 2.0 * pad.height),
+        )
     };
     let mut width = 0.0;
     for (i, group) in groups.iter().enumerate() {
@@ -193,9 +200,13 @@ pub(super) fn build_grid_layout(
                 width += line_width + DISPLAY_TAG_SPACING;
             }
         }
-        let strength =
-            if group.iter().any(|input| input.workspace.is_active) { 1.0 } else { GRID_MAP_DIMMED };
-        if let Some(line) = Some(group[0].label.as_ref()).filter(|l| !l.is_empty()).and_then(&text) {
+        let strength = if group.iter().any(|input| input.workspace.is_active) {
+            1.0
+        } else {
+            GRID_MAP_DIMMED
+        };
+        if let Some(line) = Some(group[0].label.as_ref()).filter(|l| !l.is_empty()).and_then(&text)
+        {
             let line_width = line.width;
             grid_labels.push((width, line, strength));
             width += line_width + GRID_LABEL_SPACING;
@@ -264,8 +275,8 @@ pub(super) fn draw(cg: &CGContext, layout: &MenuIconLayout, y_offset: f64, foreg
     }
     for (x, line, strength) in &layout.grid_labels {
         foreground.setFill();
-        let baseline = y_offset + (layout.size.height - (line.ascent + line.descent)) / 2.0
-            + line.descent;
+        let baseline =
+            y_offset + (layout.size.height - (line.ascent + line.descent)) / 2.0 + line.descent;
         CGContext::save_g_state(Some(cg));
         CGContext::set_alpha(Some(cg), *strength);
         CGContext::set_text_position(Some(cg), *x, baseline);
@@ -451,7 +462,10 @@ mod tests {
         let inputs = render_inputs(&displays, &settings);
         assert_eq!(inputs.len(), 18, "grids 1 and 2, every cell; not grid 3");
         assert!(inputs.iter().all(|input| !input.show_windows));
-        assert!(inputs[..9].iter().all(|input| input.label == "1"), "every map has its number");
+        assert!(
+            inputs[..9].iter().all(|input| input.label == "1"),
+            "every map has its number"
+        );
         assert!(inputs[9..].iter().all(|input| input.label == "2"));
 
         let layout = build_grid_layout(&inputs, || None, |_| None);
@@ -460,7 +474,10 @@ mod tests {
         let map = 3.0 * GRID_MAP_CELL_WIDTH + 2.0 * GRID_MAP_GAP;
         assert_eq!(
             layout.size,
-            CGSize::new(2.0 * map + GRID_MAP_SPACING, 3.0 * GRID_MAP_CELL_HEIGHT + 2.0 * GRID_MAP_GAP)
+            CGSize::new(
+                2.0 * map + GRID_MAP_SPACING,
+                3.0 * GRID_MAP_CELL_HEIGHT + 2.0 * GRID_MAP_GAP
+            )
         );
         // Row 0 is on top in the unflipped canvas, columns run left to right.
         assert_eq!(cells[0].0.max().y, layout.size.height);
@@ -495,7 +512,11 @@ mod tests {
         });
         two[1].workspaces[4].is_active = true;
         let inputs = render_inputs(&two, &settings);
-        assert_eq!(inputs.len(), 27, "grids 1 and 2 on the first, grid 3 on the second");
+        assert_eq!(
+            inputs.len(),
+            27,
+            "grids 1 and 2 on the first, grid 3 on the second"
+        );
         let framed = build_grid_layout(&inputs, || None, |_| None);
         set_maps(GridMaps::All);
         let frames = &framed.grid_frames;
@@ -534,7 +555,11 @@ mod tests {
         let tall = build_grid_layout(&render_inputs(&tall, &settings), || None, |_| None);
         set_maps(GridMaps::All);
         assert_eq!(tall.grid_frames.len(), 2);
-        assert!(tall.size.height <= FRAMED_MAX_HEIGHT + 1e-9, "{}", tall.size.height);
+        assert!(
+            tall.size.height <= FRAMED_MAX_HEIGHT + 1e-9,
+            "{}",
+            tall.size.height
+        );
         // The same maps without frames are set apart by the separator alone.
         let plain = build_grid_layout(&inputs, || None, |_| None);
         assert!(plain.grid_frames.is_empty());

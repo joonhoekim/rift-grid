@@ -181,7 +181,9 @@ impl GridBar {
 
     /// How deep the top edge that pans the overview under a dragged window is
     /// at `x`, for an edge `edge` deep elsewhere.
-    pub(crate) fn top_pan_edge(&self, x: f64, edge: f64) -> f64 { top_pan_edge(self.frame, x, edge) }
+    pub(crate) fn top_pan_edge(&self, x: f64, edge: f64) -> f64 {
+        top_pan_edge(self.frame, x, edge)
+    }
 
     fn within(&self, local: CGPoint) -> CGPoint {
         CGPoint::new(local.x - self.frame.origin.x, local.y - self.frame.origin.y)

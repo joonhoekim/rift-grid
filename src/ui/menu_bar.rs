@@ -510,15 +510,20 @@ fn render_inputs<'a>(
             display
                 .workspaces
                 .iter()
-                .filter(move |workspace| if grid {
-                    grid_map::shown(display, workspace, settings)
-                } else {
-                    match settings.mode {
-                    MenuBarDisplayMode::All => {
-                        settings.show_empty || workspace.window_count > 0 || workspace.is_active
+                .filter(move |workspace| {
+                    if grid {
+                        grid_map::shown(display, workspace, settings)
+                    } else {
+                        match settings.mode {
+                            MenuBarDisplayMode::All => {
+                                settings.show_empty
+                                    || workspace.window_count > 0
+                                    || workspace.is_active
+                            }
+                            MenuBarDisplayMode::Active => workspace.is_active,
+                        }
                     }
-                    MenuBarDisplayMode::Active => workspace.is_active,
-                }})
+                })
                 .map(move |workspace| WorkspaceRenderInput {
                     display_uuid: &display.display_uuid,
                     space: display.space,

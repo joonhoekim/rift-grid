@@ -660,10 +660,7 @@ mod tests {
         }
     }
     fn scene_with(targets: Vec<DragSceneTarget>) -> DragScene {
-        DragScene {
-            action_override: None,
-            targets,
-        }
+        DragScene { action_override: None, targets }
     }
     fn motion(actor: &mut DragActor, x: f64, y: f64) -> bool {
         actor.motion(DragMotion { point: point(x, y) }).preview_changed
@@ -831,7 +828,13 @@ mod tests {
     fn the_dragged_tile_itself_only_shows_home() {
         // Every zone of the source's own tile, with a neighbor right past it.
         let mut actor = native(true, rect(), scene(frame(200.0, 0.0, 200.0, 100.0)));
-        for (x, y) in [(1.0, 50.0), (199.0, 50.0), (100.0, 1.0), (100.0, 99.0), (100.0, 50.0)] {
+        for (x, y) in [
+            (1.0, 50.0),
+            (199.0, 50.0),
+            (100.0, 1.0),
+            (100.0, 99.0),
+            (100.0, 50.0),
+        ] {
             motion(&mut actor, x, y);
             assert!(actor.intent().is_none());
             assert_eq!(actor.preview_target().unwrap().preview_area, rect());
@@ -858,7 +861,10 @@ mod tests {
             target(3, frame(0.0, 0.0, 200.0, 100.0)),
         ]);
         // x = 0 is tile 3's left edge, not tile 2's right edge (a parked column).
-        assert_eq!(dock::target(&scene, point(0.0, 50.0), 0.25, None).unwrap().window, w(3));
+        assert_eq!(
+            dock::target(&scene, point(0.0, 50.0), 0.25, None).unwrap().window,
+            w(3)
+        );
         assert!(dock::target(&scene, point(200.0, 50.0), 0.25, None).is_none());
         assert!(dock::target(&scene, point(100.0, 100.0), 0.25, None).is_none());
     }
@@ -909,16 +915,24 @@ mod tests {
             ((100.0, 1.0), WindowDropAction::Insert(Direction::Up)),
             ((100.0, 99.0), WindowDropAction::Insert(Direction::Down)),
         ] {
-            assert_eq!(dock::target(&scene, point(x, y), 0.25, None).unwrap().action, action);
+            assert_eq!(
+                dock::target(&scene, point(x, y), 0.25, None).unwrap().action,
+                action
+            );
         }
     }
 
     #[test]
     fn overview_never_targets_the_dragged_card() {
-        let scene =
-            scene_with(vec![target(1, rect()), target(2, frame(200.0, 0.0, 200.0, 100.0))]);
+        let scene = scene_with(vec![
+            target(1, rect()),
+            target(2, frame(200.0, 0.0, 200.0, 100.0)),
+        ]);
         assert!(hit_test_projected(&scene, w(1), point(199.0, 50.0)).is_none());
-        assert_eq!(hit_test_projected(&scene, w(1), point(201.0, 50.0)).unwrap().window, w(2));
+        assert_eq!(
+            hit_test_projected(&scene, w(1), point(201.0, 50.0)).unwrap().window,
+            w(2)
+        );
     }
 
     #[test]

@@ -169,15 +169,24 @@ mod tests {
         let (tx, _rx) = crate::actor::channel();
         let launched = |pid, is_frontmost, main_window| Event::ApplicationLaunched {
             pid,
-            info: crate::sys::app::AppInfo { bundle_id: None, localized_name: None },
+            info: crate::sys::app::AppInfo {
+                bundle_id: None,
+                localized_name: None,
+            },
             handle: crate::actor::app::AppThreadHandle::new_for_test(tx.clone()),
             is_frontmost,
             main_window,
             visible_windows: Vec::new(),
             window_server_info: Vec::new(),
         };
-        assert_eq!(tracker.handle_event(&launched(8, false, Some(WindowId::new(8, 1)))), None);
-        assert_eq!(tracker.handle_event(&launched(9, true, Some(window))), Some(window));
+        assert_eq!(
+            tracker.handle_event(&launched(8, false, Some(WindowId::new(8, 1)))),
+            None
+        );
+        assert_eq!(
+            tracker.handle_event(&launched(9, true, Some(window))),
+            Some(window)
+        );
         assert_eq!(tracker.main_window(), Some(window));
         // An activation seen since wins over what was found at start.
         let _ = tracker.handle_event(&Event::ApplicationGloballyActivated(8));

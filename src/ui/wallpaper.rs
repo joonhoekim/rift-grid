@@ -49,7 +49,9 @@ pub(crate) fn stale(taken: SystemTime, changed: Option<SystemTime>, now: SystemT
 /// fade that follows is over. Runs for as long as the process does.
 pub(crate) fn watch(changed: impl Fn() + Send + Sync + 'static) -> notify::Result<()> {
     use notify::{RecursiveMode, Watcher};
-    let Some(settings) = SETTINGS.as_deref() else { return Ok(()) };
+    let Some(settings) = SETTINGS.as_deref() else {
+        return Ok(());
+    };
     let Some(folder) = settings.parent() else { return Ok(()) };
     let changed = std::sync::Arc::new(changed);
     // The fade to wait out is the last write's.

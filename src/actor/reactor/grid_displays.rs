@@ -24,7 +24,9 @@ impl GridsElsewhere {
     /// display.
     pub(super) fn at(&mut self, reactor: &Reactor, space: Option<SpaceId>, index: usize) -> bool {
         let grid = reactor.layout_manager.layout_engine.workspaces().grid_of(index);
-        let Some((space, grid)) = space.zip(grid) else { return false };
+        let Some((space, grid)) = space.zip(grid) else {
+            return false;
+        };
         *self
             .0
             .entry((space, grid))
@@ -37,7 +39,8 @@ impl Reactor {
     /// workspaces a display has, and what each one's place means, follow from it.
     pub(super) fn keep_grid_shape(&self, new_config: &mut crate::common::config::Config) {
         let running = &self.config.virtual_workspaces;
-        let started = !self.layout_manager.layout_engine.workspaces().initialized_spaces().is_empty();
+        let started =
+            !self.layout_manager.layout_engine.workspaces().initialized_spaces().is_empty();
         let new = &mut new_config.virtual_workspaces;
         if started && new.grid_shape() != running.grid_shape() {
             tracing::warn!(
@@ -45,7 +48,9 @@ impl Reactor {
             );
             // The new names and start stay; they mean the same in the shape running.
             match (&mut new.grid_layout, &running.grid_layout) {
-                (Some(new), Some(running)) => (new.rows, new.columns) = (running.rows, running.columns),
+                (Some(new), Some(running)) => {
+                    (new.rows, new.columns) = (running.rows, running.columns)
+                }
                 (new, running) => *new = running.clone(),
             }
         }
@@ -64,11 +69,10 @@ impl Reactor {
     }
 
     fn grid_has_windows(&self, space: SpaceId, grid: usize) -> bool {
-        self.layout_manager.layout_engine.workspaces().grid_has_windows(
-            &self.windows,
-            space,
-            grid,
-        )
+        self.layout_manager
+            .layout_engine
+            .workspaces()
+            .grid_has_windows(&self.windows, space, grid)
     }
 
     /// Whether grid `grid` (0-based) is on the display showing `space`.
@@ -94,7 +98,6 @@ impl Reactor {
             .or_else(|| others.iter().find(|(space, _)| self.grid_has_windows(*space, grid)))
             .cloned()
     }
-
 
     fn focus_grid_display(&mut self, display: String) {
         self.handle_event_inner(Event::Command(Command::Reactor(ReactorCommand::FocusDisplay(
@@ -161,9 +164,7 @@ impl Reactor {
         if let Some(next) = next {
             let command_space = self.space_state.command_space;
             self.space_state.command_space = Some(source);
-            self.handle_event_inner(Event::Command(Command::Layout(LayoutCommand::Grid(
-                next + 1,
-            ))));
+            self.handle_event_inner(Event::Command(Command::Layout(LayoutCommand::Grid(next + 1))));
             self.space_state.command_space = command_space;
         }
     }
@@ -182,8 +183,7 @@ impl Reactor {
             }
             return Ok(());
         }
-        let (LayoutCommand::Grid(grid) | LayoutCommand::SendToGrid(grid)) = *command
-        else {
+        let (LayoutCommand::Grid(grid) | LayoutCommand::SendToGrid(grid)) = *command else {
             return Err(event);
         };
         let switch = matches!(command, LayoutCommand::Grid(_));
@@ -254,9 +254,7 @@ impl Reactor {
             let Some(free) = free else { continue };
             let command_space = self.space_state.command_space;
             self.space_state.command_space = Some(space);
-            self.handle_event_inner(Event::Command(Command::Layout(LayoutCommand::Grid(
-                free + 1,
-            ))));
+            self.handle_event_inner(Event::Command(Command::Layout(LayoutCommand::Grid(free + 1))));
             self.space_state.command_space = command_space;
             shown.push(free);
         }

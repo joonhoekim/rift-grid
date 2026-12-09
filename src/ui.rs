@@ -1,5 +1,5 @@
-pub mod common;
 pub mod borders;
+pub mod common;
 pub mod drag_preview;
 pub mod grid_motion;
 pub mod home;

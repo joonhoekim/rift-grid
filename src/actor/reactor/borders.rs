@@ -7,8 +7,8 @@ use super::{Event, Reactor};
 use crate::actor::app::WindowId;
 use crate::common::collections::HashMap;
 use crate::common::config::BorderSettings;
-use crate::ui::borders::BorderStyle;
 use crate::sys::screen::SpaceId;
+use crate::ui::borders::BorderStyle;
 
 /// Window borders and what they were last drawn from.
 #[derive(Default)]
@@ -63,8 +63,12 @@ impl Reactor {
         use dispatchr::time::Time;
 
         use crate::sys::dispatch::DispatchExt;
-        let Some(tx) = self.channels.events_tx.clone() else { return };
-        let Some(queue) = dispatchr::queue::global(QoS::UserInteractive) else { return };
+        let Some(tx) = self.channels.events_tx.clone() else {
+            return;
+        };
+        let Some(queue) = dispatchr::queue::global(QoS::UserInteractive) else {
+            return;
+        };
         let when = Time::new_after(Time::NOW, i64::try_from(after.as_nanos()).unwrap_or(i64::MAX));
         queue.after_f_s(when, (tx, event), |(tx, event)| tx.send(event));
     }
@@ -97,12 +101,15 @@ impl Reactor {
     /// Fill in what lies above each border's window: every normal-level window in
     /// front of it on the active spaces, from any app but rift.
     fn cover_border_targets(&self, targets: &mut [crate::ui::borders::BorderTarget]) {
-        use crate::sys::window_server::{WindowServerId, get_windows, space_window_list_for_connection};
+        use crate::sys::window_server::{
+            WindowServerId, get_windows, space_window_list_for_connection,
+        };
         let spaces: Vec<u64> = self.iter_active_spaces().map(|space| space.get()).collect();
-        let front_to_back: Vec<WindowServerId> = space_window_list_for_connection(&spaces, 0, false)
-            .into_iter()
-            .map(WindowServerId::new)
-            .collect();
+        let front_to_back: Vec<WindowServerId> =
+            space_window_list_for_connection(&spaces, 0, false)
+                .into_iter()
+                .map(WindowServerId::new)
+                .collect();
         let own = std::process::id() as i32;
         // The query's own order is not the one asked for; keep front to back.
         let infos: HashMap<WindowServerId, _> =
@@ -140,7 +147,10 @@ impl Reactor {
         let style = if animation_ms == settings.animation_ms {
             self.border_manager.style(settings)
         } else {
-            self.border_manager.style(&BorderSettings { animation_ms, ..settings.clone() })
+            self.border_manager.style(&BorderSettings {
+                animation_ms,
+                ..settings.clone()
+            })
         };
         // The system's main window is the focus: clicks, app switches and moves
         // within an app all reach it. But when rift moves focus to another app's
@@ -180,8 +190,7 @@ impl Reactor {
                 .workspaces()
                 .windows_in_active_workspace(&self.windows, space)
             {
-                let Some(window) = self.windows.window(wid).filter(|w| w.is_admitted())
-                else {
+                let Some(window) = self.windows.window(wid).filter(|w| w.is_admitted()) else {
                     continue;
                 };
                 let Some(wsid) =
@@ -228,11 +237,11 @@ impl Reactor {
         }
         candidates.retain(|t| crate::sys::window_server::window_is_ordered_in(t.window));
         self.cover_border_targets(&mut candidates);
-        let settle = self
-            .border_manager
-            .borders
-            .get_or_insert_with(Borders::default)
-            .update(style, &candidates, reorder);
+        let settle = self.border_manager.borders.get_or_insert_with(Borders::default).update(
+            style,
+            &candidates,
+            reorder,
+        );
         if let Some((generation, after)) = settle {
             self.send_later(after, Event::BorderSettle(generation));
         }

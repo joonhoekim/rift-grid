@@ -5,8 +5,8 @@
 use std::process::Command;
 
 use cgs::controls::Button;
-use cgs::settings::{Section, SettingsPage, SettingsRow, ValidationMessage};
 use cgs::layout::{HStack, Spacer, VStack};
+use cgs::settings::{Section, SettingsPage, SettingsRow, ValidationMessage};
 use cgs::text::{Caption, Label};
 use cgs::window::Alert;
 use objc2_app_kit::{NSAlertFirstButtonReturn, NSLayoutAttribute};
@@ -101,7 +101,9 @@ fn restart_notice(f: &mut FormBuilder, ui: Ui, model: &Rc<Model>) -> Rc<VStack> 
     let anchor = objc2::rc::Weak::new(button.ns_button());
     let (env, error) = (Rc::downgrade(&model.env), Rc::downgrade(&message));
     let button = button.on_click(move || {
-        let Some(window) = anchor.load().and_then(|button| button.window()) else { return };
+        let Some(window) = anchor.load().and_then(|button| button.window()) else {
+            return;
+        };
         let (env, error) = (env.clone(), error.clone());
         Alert::new(
             &ui,
@@ -170,7 +172,9 @@ pub(super) fn restart_parent() -> Result<(), String> {
 
 /// The process of the job `launchctl print` describes.
 fn job_pid(printed: &str) -> Option<u32> {
-    printed.lines().find_map(|line| line.strip_prefix("\tpid = ")?.trim().parse().ok())
+    printed
+        .lines()
+        .find_map(|line| line.strip_prefix("\tpid = ")?.trim().parse().ok())
 }
 
 #[cfg(test)]
@@ -179,7 +183,11 @@ mod tests {
 
     #[test]
     fn a_restart_is_asked_for_only_while_another_size_runs() {
-        assert_eq!(pending_text(None, Some((5, 5))), None, "rift-grid has not answered");
+        assert_eq!(
+            pending_text(None, Some((5, 5))),
+            None,
+            "rift-grid has not answered"
+        );
         assert_eq!(pending_text(Some(Some((5, 5))), Some((5, 5))), None);
         assert_eq!(pending_text(Some(None), None), None);
         let text = pending_text(Some(Some((3, 3))), Some((5, 7))).unwrap();
@@ -198,8 +206,12 @@ mod tests {
 
     #[test]
     fn the_job_is_known_by_its_own_pid() {
-        let printed = "gui/501/x = {\n\tstate = running\n\n\tpid = 838\n\tendpoints = {\n\t\tpid = 9\n";
+        let printed =
+            "gui/501/x = {\n\tstate = running\n\n\tpid = 838\n\tendpoints = {\n\t\tpid = 9\n";
         assert_eq!(job_pid(printed), Some(838));
-        assert_eq!(job_pid("gui/501/x = {\n\tstate = not running\n\t\tpid = 9\n"), None);
+        assert_eq!(
+            job_pid("gui/501/x = {\n\tstate = not running\n\t\tpid = 9\n"),
+            None
+        );
     }
 }

@@ -19,7 +19,12 @@ pub struct GridMotionSettings {
     pub pan: bool,
     #[serde(default = "default_duration_ms")]
     /// How long the slide or fade takes.
-    #[setting(label = "Move time", unit = "ms", enabled_by = "pan", aliases = "speed")]
+    #[setting(
+        label = "Move time",
+        unit = "ms",
+        enabled_by = "pan",
+        aliases = "speed"
+    )]
     pub duration_ms: f64,
     #[serde(default)]
     /// How the slide gathers speed and slows down.
@@ -33,7 +38,11 @@ pub struct GridMotionSettings {
     #[serde(default)]
     /// The custom easing: a cubic Bézier curve `x1, y1, x2, y2`, as in CSS's
     /// `cubic-bezier()`, with x1 and x2 from 0 to 1.
-    #[setting(label = "Custom move curve", enabled_by = "pan", aliases = "cubic bezier easing")]
+    #[setting(
+        label = "Custom move curve",
+        enabled_by = "pan",
+        aliases = "cubic bezier easing"
+    )]
     pub curve: String,
     #[serde(default)]
     /// How far the screen draws back halfway through a slide between cells, as a
@@ -69,7 +78,10 @@ pub struct GridMotionSettings {
     /// Light the screen's edge on that side for a moment when a move, by key or
     /// swipe, finds no cell beyond the grid's end. A swipe also ticks, with the
     /// workspace swipes' haptics.
-    #[setting(label = "Light the edge at the end", aliases = "edge glow end bump limit boundary")]
+    #[setting(
+        label = "Light the edge at the end",
+        aliases = "edge glow end bump limit boundary"
+    )]
     pub edge_glow: bool,
     #[serde(default)]
     /// Capture windows for slides at the display's full

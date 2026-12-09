@@ -391,9 +391,7 @@ fn encode_reactor_response(reactor: &mut reactor::Reactor, request: RiftRequest)
         }
 
         RiftRequest::GetBindingMode => encode_success(&reactor.binding_mode),
-        RiftRequest::GetGridShape => {
-            encode_success(reactor.config.virtual_workspaces.grid_shape())
-        }
+        RiftRequest::GetGridShape => encode_success(reactor.config.virtual_workspaces.grid_shape()),
         RiftRequest::SetShortcutRecording { .. } => {
             unreachable!("recording leases bypass the reactor")
         }

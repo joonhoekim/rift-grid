@@ -120,39 +120,39 @@ impl Reactor {
         if !is_workspace_switch && !is_grid_command {
             self.workspace_switch_manager.mark_workspace_switch_inactive();
         }
-        let active_before = workspace_space
-            .and_then(|space| self.layout_manager.layout_engine.workspaces().active_workspace(space));
+        let active_before = workspace_space.and_then(|space| {
+            self.layout_manager.layout_engine.workspaces().active_workspace(space)
+        });
 
-        let response = if is_grid_command
-            && !self.layout_manager.layout_engine.workspaces().grid_enabled()
-        {
-            crate::layout_engine::EventResponse::default()
-        } else if is_virtual_workspace_command {
-            command_space
-                .map(|space| {
-                    self.layout_manager.layout_engine.handle_virtual_workspace_command(
-                        &mut self.windows,
-                        crate::model::virtual_workspace::WorkspaceContext {
-                            space,
-                            visible: visible_spaces,
-                        },
-                        &cmd,
-                    )
-                })
-                .unwrap_or_default()
-        } else {
-            if visible_spaces.is_empty() {
-                warn!("Layout command ignored: no active spaces");
-                return false;
-            }
-            self.layout_manager.layout_engine.handle_command(
-                &mut self.windows,
-                command_space,
-                visible_spaces,
-                &visible_space_frames,
-                cmd,
-            )
-        };
+        let response =
+            if is_grid_command && !self.layout_manager.layout_engine.workspaces().grid_enabled() {
+                crate::layout_engine::EventResponse::default()
+            } else if is_virtual_workspace_command {
+                command_space
+                    .map(|space| {
+                        self.layout_manager.layout_engine.handle_virtual_workspace_command(
+                            &mut self.windows,
+                            crate::model::virtual_workspace::WorkspaceContext {
+                                space,
+                                visible: visible_spaces,
+                            },
+                            &cmd,
+                        )
+                    })
+                    .unwrap_or_default()
+            } else {
+                if visible_spaces.is_empty() {
+                    warn!("Layout command ignored: no active spaces");
+                    return false;
+                }
+                self.layout_manager.layout_engine.handle_command(
+                    &mut self.windows,
+                    command_space,
+                    visible_spaces,
+                    &visible_space_frames,
+                    cmd,
+                )
+            };
 
         let is_workspace_switch = is_workspace_switch
             || (is_grid_command

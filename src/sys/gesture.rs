@@ -521,9 +521,18 @@ mod tests {
             dock_owner: None,
         };
         let mut f = Filter::default();
-        assert!(f.forward(CGEventType(30), &event, || Box::new(o), |_| {}), "macOS's");
-        let mut f = Filter { pinch: true, ..Filter::default() };
-        assert!(!f.forward(CGEventType(30), &event, || Box::new(o), |_| {}), "home's");
+        assert!(
+            f.forward(CGEventType(30), &event, || Box::new(o), |_| {}),
+            "macOS's"
+        );
+        let mut f = Filter {
+            pinch: true,
+            ..Filter::default()
+        };
+        assert!(
+            !f.forward(CGEventType(30), &event, || Box::new(o), |_| {}),
+            "home's"
+        );
     }
     #[test]
     fn cancellation_clears_native_velocity_and_scroll_momentum() {

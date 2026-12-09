@@ -27,9 +27,9 @@ impl SettingsSidebar {
                     | Category::Home => SettingsBadge::Violet,
                     Category::Rules => SettingsBadge::Brown,
                     Category::Keyboard | Category::Mouse => SettingsBadge::Slate,
-                    Category::MenuBar
-                    | Category::Overview
-                    | Category::StackTabs => SettingsBadge::Teal,
+                    Category::MenuBar | Category::Overview | Category::StackTabs => {
+                        SettingsBadge::Teal
+                    }
                 },
                 starts_group: super::grid_sidebar::starts_group(id),
             })

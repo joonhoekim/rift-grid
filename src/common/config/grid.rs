@@ -4,8 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ConfigEnum, ConfigSchema, GridGestureSettings, GridMotionSettings,
-    VirtualWorkspaceSettings,
+    ConfigEnum, ConfigSchema, GridGestureSettings, GridMotionSettings, VirtualWorkspaceSettings,
 };
 
 /// Grids per display, one per number key.
@@ -28,11 +27,18 @@ pub struct GridSettings {
     #[serde(default)]
     /// Cells in a row of every grid, odd numbers only: an even number reads as
     /// the next odd one.
-    #[setting(label = "Columns", aliases = "grid cells size shape layout matrix width")]
+    #[setting(
+        label = "Columns",
+        aliases = "grid cells size shape layout matrix width"
+    )]
     pub columns: usize,
     #[serde(default)]
     /// The cell a display starts on when rift-grid starts.
-    #[setting(label = "Starting cell", choices, aliases = "start login launch default last")]
+    #[setting(
+        label = "Starting cell",
+        choices,
+        aliases = "start login launch default last"
+    )]
     pub start: GridStart,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     /// Grid 1's cell names, row by row; `names_2` to `names_9` name the other
@@ -91,7 +97,12 @@ pub struct GridSettings {
     pub motion: MotionLevel,
     #[serde(default)]
     /// Which grids get a map in the menu bar.
-    #[setting(label = "Grid map", choices, group = "menu_bar", aliases = "grid map cells menu bar")]
+    #[setting(
+        label = "Grid map",
+        choices,
+        group = "menu_bar",
+        aliases = "grid map cells menu bar"
+    )]
     pub grid_map: GridMaps,
 }
 
@@ -103,7 +114,10 @@ pub struct GridOverviewSettings {
     /// Show the whole grid as soon as the Overview opens. Off, it first shows the
     /// current cell at the zoom below with its neighbours around it, and opening
     /// it again steps back to the whole grid.
-    #[setting(label = "Fit the whole grid", aliases = "grid overview stages whole at a glance")]
+    #[setting(
+        label = "Fit the whole grid",
+        aliases = "grid overview stages whole at a glance"
+    )]
     pub fit: bool,
     #[serde(default = "default_zoom")]
     /// Size of a cell in the Overview's first stage, as a fraction of the
@@ -135,7 +149,10 @@ pub struct GridOverviewSettings {
     pub gap: f64,
     #[serde(default = "yes")]
     /// Show each window's app and title over its tile.
-    #[setting(label = "Tile title bars", aliases = "grid overview titles icons names")]
+    #[setting(
+        label = "Tile title bars",
+        aliases = "grid overview titles icons names"
+    )]
     pub labels: bool,
     #[serde(default)]
     /// Capture every preview at the size it shows at, at the display's
@@ -178,7 +195,11 @@ pub struct GridLayout {
 
 impl GridLayout {
     pub fn new(rows: usize, columns: usize) -> Self {
-        Self { rows, columns, ..Self::default() }
+        Self {
+            rows,
+            columns,
+            ..Self::default()
+        }
     }
 
     /// The name of cell `cell` (0-based) of grid `grid` (0-based): its own,
@@ -211,12 +232,24 @@ impl GridSettings {
     pub fn layout(&self) -> Option<GridLayout> {
         let (rows, columns) = self.shape()?;
         let names = [
-            &self.names, &self.names_2, &self.names_3, &self.names_4, &self.names_5,
-            &self.names_6, &self.names_7, &self.names_8, &self.names_9,
+            &self.names,
+            &self.names_2,
+            &self.names_3,
+            &self.names_4,
+            &self.names_5,
+            &self.names_6,
+            &self.names_7,
+            &self.names_8,
+            &self.names_9,
         ]
         .map(Clone::clone)
         .to_vec();
-        Some(GridLayout { rows, columns, names, start: self.start })
+        Some(GridLayout {
+            rows,
+            columns,
+            names,
+            start: self.start,
+        })
     }
 
     /// The grids' rows and columns, each odd and at most `MAX_GRID_SIDE`; none
@@ -228,7 +261,13 @@ impl GridSettings {
 
     /// The rows or columns that `n` reads as: odd and at most `MAX_GRID_SIDE`; 0
     /// stays 0, no grid.
-    pub fn side(n: usize) -> usize { if n == 0 { 0 } else { (n | 1).min(MAX_GRID_SIDE) } }
+    pub fn side(n: usize) -> usize {
+        if n == 0 {
+            0
+        } else {
+            (n | 1).min(MAX_GRID_SIDE)
+        }
+    }
 
     /// The choices Settings offers for rows and for columns, 0 (no grid) first.
     pub fn sides() -> impl Iterator<Item = usize> {
@@ -266,7 +305,11 @@ impl GridSettings {
         if let Some(layout) = self.layout() {
             let cells = layout.rows * layout.columns;
             for (grid, names) in layout.names.iter().enumerate() {
-                let key = if grid == 0 { "names".to_string() } else { format!("names_{}", grid + 1) };
+                let key = if grid == 0 {
+                    "names".to_string()
+                } else {
+                    format!("names_{}", grid + 1)
+                };
                 if names.len() > cells {
                     issues.push(format!(
                         "[settings.grid] {key} has {} names for {cells} cells",
@@ -274,8 +317,9 @@ impl GridSettings {
                     ));
                 }
                 let mut seen = std::collections::HashSet::new();
-                if let Some(name) =
-                    (0..cells).map(|cell| layout.cell_name(grid, cell)).find(|name| !seen.insert(name.clone()))
+                if let Some(name) = (0..cells)
+                    .map(|cell| layout.cell_name(grid, cell))
+                    .find(|name| !seen.insert(name.clone()))
                 {
                     issues.push(format!("[settings.grid] {key} names two cells \"{name}\""));
                 }

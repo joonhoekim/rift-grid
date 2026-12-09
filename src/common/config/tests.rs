@@ -369,7 +369,10 @@ fn menu_bar_indicators_have_distinct_defaults_and_persist_overrides() {
 fn menu_bar_layout_folder_defaults_and_expands_home() {
     let settings: MenuBarSettings = toml::from_str("").unwrap();
 
-    assert_eq!(settings.layout_folder, PathBuf::from("~/.config/rift-grid/layouts"));
+    assert_eq!(
+        settings.layout_folder,
+        PathBuf::from("~/.config/rift-grid/layouts")
+    );
     assert_eq!(
         settings.resolved_layout_folder(),
         dirs::home_dir().unwrap().join(".config/rift-grid/layouts")
@@ -1041,8 +1044,10 @@ fn parse_whole_grid_overview_toggle() {
         "#,
     )
     .unwrap();
-    assert!(config.binding_mode_specs[0].1.iter().any(|(spec, command)| spec == "Alt + Tab"
-        && *command == WmCommand::Wm(WmCmd::OverviewWhole)));
+    assert!(
+        config.binding_mode_specs[0].1.iter().any(|(spec, command)| spec == "Alt + Tab"
+            && *command == WmCommand::Wm(WmCmd::OverviewWhole))
+    );
 }
 
 #[test]
