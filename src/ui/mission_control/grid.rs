@@ -1214,6 +1214,7 @@ mod tests {
             windows,
             grid_cell: None,
             grid: None,
+            grid_place: None,
             grid_elsewhere: false,
             layout_focus: None,
             display_uuid: None,

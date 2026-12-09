@@ -6,6 +6,7 @@
 
 extern crate self as rift_protocol;
 
+mod cell;
 mod commands;
 mod events;
 mod layout;
@@ -14,6 +15,7 @@ mod queries;
 mod selectors;
 mod transport;
 
+pub use cell::{CellAt, CellTarget};
 pub use commands::{
     AnimationEasing, CommandArgument, ConfigCommand, FloatingWindowSize, FloatingWindowSizePreset,
     LayoutCommand, MetricsCommand, ReactorCommand, RiftCommand, ToggleWindowFloatingOptions,

@@ -107,6 +107,7 @@ fn moves_cells(command: &LayoutCommand) -> bool {
             | LayoutCommand::GoToCell(_)
             | LayoutCommand::FocusDefaultCell
             | LayoutCommand::Grid(_)
+            | LayoutCommand::Cell(_)
             | LayoutCommand::FocusRecentWindow
             | LayoutCommand::NextWorkspace(_)
             | LayoutCommand::PrevWorkspace(_)

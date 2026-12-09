@@ -21,6 +21,9 @@ fn grid_commands_and_columns_parse() {
             "Alt + J" = { focus = "left" }
             "Alt + Shift + J" = { move_tile = "left" }
             "Alt + Cmd + J" = { go_to_cell = "left" }
+            "Alt + Ctrl + J" = { cell = [-2, 1] }
+            "Alt + Ctrl + K" = { cell = { at = [0, 0], grid = 2 } }
+            "Alt + Ctrl + L" = { cell = "1,-1" }
         "#,
     )
     .unwrap();
@@ -34,6 +37,18 @@ fn grid_commands_and_columns_parse() {
         LayoutCommand::Focus(crate::layout_engine::Direction::Left),
         LayoutCommand::MoveTile(crate::layout_engine::Direction::Left),
         LayoutCommand::GoToCell(crate::layout_engine::Direction::Left),
+        LayoutCommand::Cell(rift_protocol::CellTarget {
+            at: rift_protocol::CellAt::new(-2, 1),
+            grid: None,
+        }),
+        LayoutCommand::Cell(rift_protocol::CellTarget {
+            at: rift_protocol::CellAt::MIDDLE,
+            grid: Some(2),
+        }),
+        LayoutCommand::Cell(rift_protocol::CellTarget {
+            at: rift_protocol::CellAt::new(1, -1),
+            grid: None,
+        }),
     ] {
         let expected = WmCommand::ReactorCommand(reactor::Command::Layout(expected));
         assert!(commands.contains(&expected), "{expected:?} not in {commands:?}");
@@ -117,10 +132,10 @@ fn grid_shapes_and_rule_grids_are_checked() {
             .any(|i| i.contains("two cells"))
     );
     assert!(
-        grid("rows = 1\ncolumns = 3\nnames = [\"3\"]")
+        grid("rows = 1\ncolumns = 3\nnames = [\"1,0\"]")
             .iter()
-            .any(|i| i.contains("\"3\"")),
-        "as cell 3's number"
+            .any(|i| i.contains("\"1,0\"")),
+        "as the place of the cell right of the middle"
     );
     assert!(
         grid("rows = 1\ncolumns = 3\nnames_2 = [\"a\", \"b\", \"c\", \"d\"]")
@@ -141,6 +156,17 @@ fn grid_shapes_and_rule_grids_are_checked() {
             "grid {grid}"
         );
     }
+    let cell = |at: &str| {
+        issues(&format!(
+            "{base}[[virtual_workspaces.app_rules]]\napp_id = \"com.example.a\"\ncell = {at}\n"
+        ))
+    };
+    assert!(cell("[1, -1]").is_empty(), "{:?}", cell("[1, -1]"));
+    assert!(
+        cell("[2, 0]").iter().any(|i| i.contains("from -1,1 to 1,-1")),
+        "{:?}",
+        cell("[2, 0]")
+    );
 }
 
 #[test]

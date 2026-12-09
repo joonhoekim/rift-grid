@@ -42,7 +42,7 @@ pub struct GridSettings {
     pub start: GridStart,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     /// Grid 1's cell names, row by row; `names_2` to `names_9` name the other
-    /// grids'. A cell without a name is its number.
+    /// grids'. A cell without a name is its place, x,y from the middle cell.
     #[setting(ignore)]
     pub names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -202,15 +202,17 @@ impl GridLayout {
         }
     }
 
-    /// The name of cell `cell` (0-based) of grid `grid` (0-based): its own,
-    /// else its number.
+    /// The name of cell `cell` (0-based, row by row) of grid `grid` (0-based):
+    /// its own, else its place, x,y from the middle cell (`rift_protocol::CellAt`).
     pub fn cell_name(&self, grid: usize, cell: usize) -> String {
         self.names
             .get(grid)
             .and_then(|names| names.get(cell))
             .filter(|name| !name.is_empty())
             .cloned()
-            .unwrap_or_else(|| (cell + 1).to_string())
+            .unwrap_or_else(|| {
+                rift_protocol::CellAt::of_index(cell, self.rows, self.columns).to_string()
+            })
     }
 }
 
@@ -367,6 +369,16 @@ impl VirtualWorkspaceSettings {
         for (index, rule) in self.app_rules.iter().enumerate() {
             if rule.grid.is_some_and(|grid| !(1..=GRID_COUNT).contains(&grid)) {
                 issues.push(format!("App rule {index}'s grid must be from 1 to {GRID_COUNT}"));
+            }
+            if let (Some(at), Some((rows, columns))) = (rule.cell, self.grid_shape())
+                && at.index(rows, columns).is_none()
+            {
+                issues.push(format!(
+                    "App rule {index}'s cell {at} is outside a {rows}x{columns} grid, which runs \
+                     from {} to {}",
+                    rift_protocol::CellAt::of_index(0, rows, columns),
+                    rift_protocol::CellAt::of_index(rows * columns - 1, rows, columns),
+                ));
             }
         }
     }

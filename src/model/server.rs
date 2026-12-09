@@ -33,6 +33,8 @@ pub struct RuntimeWorkspaceData {
     pub grid_cell: Option<(usize, usize)>,
     /// The grid (0-based) the workspace is a cell of.
     pub grid: Option<usize>,
+    /// The cell's place in its grid, x,y from the middle cell.
+    pub grid_place: Option<rift_protocol::CellAt>,
     /// Whether the workspace's grid is on another display.
     pub grid_elsewhere: bool,
     /// The window the layout last focused here. Unlike `is_focused`, this does
@@ -118,6 +120,8 @@ impl From<RuntimeWorkspaceData> for protocol::WorkspaceData {
             display_uuid: value.display_uuid,
             is_focused: value.is_focused,
             window_count: value.window_count,
+            grid: value.grid.map(|grid| grid + 1),
+            cell: value.grid_place,
             windows: value.windows.into_iter().map(Into::into).collect(),
         }
     }

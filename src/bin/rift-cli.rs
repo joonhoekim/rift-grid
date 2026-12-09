@@ -373,6 +373,16 @@ enum LayoutCommands {
     GoToCell { direction: String },
     /// Grid: go to the default cell, the center, of the grid on screen
     FocusDefaultCell,
+    /// Grid: go to the cell at X,Y, from the middle cell (0,0) with y upward:
+    /// -1,1 is the top left of three by three
+    Cell {
+        /// The cell's place, as -1,1
+        #[arg(value_name = "X,Y", allow_hyphen_values = true)]
+        at: rift_protocol::CellAt,
+        /// Of grid N (1-9) in place of the grid on screen
+        #[arg(long)]
+        grid: Option<usize>,
+    },
     /// Grid: show grid N (1-9) at its current cell
     Grid { grid: usize },
     /// Grid: send the focused window to grid N's (1-9) current cell
@@ -1010,6 +1020,9 @@ fn map_layout_command(cmd: LayoutCommands) -> Result<CliCommand, String> {
         LayoutCommands::GoToCell { direction } => Ok(CliCommand::Reactor(
             reactor::Command::Layout(LayoutCommand::GoToCell(direction.into())),
         )),
+        LayoutCommands::Cell { at, grid } => Ok(CliCommand::Reactor(reactor::Command::Layout(
+            LayoutCommand::Cell(rift_protocol::CellTarget { at, grid }),
+        ))),
         LayoutCommands::FocusDefaultCell => Ok(CliCommand::Reactor(reactor::Command::Layout(
             LayoutCommand::FocusDefaultCell,
         ))),
@@ -1310,6 +1323,34 @@ mod tests {
                 "execute_command": { "command": { "layout": "next_window" } }
             })
         );
+    }
+
+    #[test]
+    fn a_cell_is_given_by_its_place() {
+        let request = |args: &[&str]| {
+            let cli =
+                Cli::try_parse_from(["rift-cli", "execute", "layout", "cell"].iter().chain(args))
+                    .unwrap();
+            let Commands::Execute { command } = cli.command else {
+                panic!()
+            };
+            serde_json::to_value(build_execute_request(command).unwrap()).unwrap()
+        };
+        assert_eq!(
+            request(&["-1,1"]),
+            serde_json::json!({
+                "execute_command": { "command": { "layout": { "cell": [-1, 1] } } }
+            })
+        );
+        assert_eq!(
+            request(&["0,-2", "--grid", "3"]),
+            serde_json::json!({
+                "execute_command": {
+                    "command": { "layout": { "cell": { "at": [0, -2], "grid": 3 } } }
+                }
+            })
+        );
+        assert!(Cli::try_parse_from(["rift-cli", "execute", "layout", "cell", "5"]).is_err());
     }
 
     #[test]

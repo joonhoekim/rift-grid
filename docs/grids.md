@@ -12,7 +12,7 @@ settings and its menus; the fork's own code, commands and settings use these.
 
 | Term | Means | In upstream's terms |
 | --- | --- | --- |
-| **Grid** | `rows` x `columns` cells, numbered row by row; one context (a project, a kind of work). Every grid has the same size | a run of workspaces in a display's list |
+| **Grid** | `rows` x `columns` cells, each called by its place, x,y from the middle cell ([Cell places](#cell-places)); one context (a project, a kind of work). Every grid has the same size | a run of workspaces in a display's list |
 | **Cell** | What a display shows; one at a time | one virtual workspace |
 | **Current cell** | The cell on screen; each grid remembers its own, the center cell until then (`current_cell`, `grid_current_cell`) | the active workspace |
 | **Tile** | A window's place in a cell's layout | a node of the layout tree, a column |
@@ -35,8 +35,8 @@ default cell. 0 for both (the default) keeps upstream's line. Each display gets
 9 grids of `rows x columns` cells, 81 workspaces at 3x3; grid g (1-based) is
 the `rows x columns` workspaces after the first g-1 grids', read row by row
 from the top left. As subline's, `names` names grid 1's cells row by row and
-`names_2` to `names_9` the other grids'; a cell without a name is its number,
-and its workspace is called "grid·name" ("2·5", "2·Mail"). Upstream's
+`names_2` to `names_9` the other grids'; a cell without a name is its place,
+and its workspace is called "grid·name" ("2·-1,1", "2·Mail"). Upstream's
 `[virtual_workspaces] default_workspace` and `workspace_names` are not used
 with a grid.
 
@@ -117,6 +117,25 @@ window rift-grid does not remember (a new one, or one of an app it had not
 attached) comes into the cell first, the others go after their old neighbors
 instead, as a window back from the Dock does when its cell changed meanwhile.
 
+## Cell places
+
+As subline's, a cell is called by where it is from the middle cell: the
+middle is `0,0`, `x` grows to the right and `y` upward, as on a graph. Three by
+three runs from `-1,1` at the top left to `1,-1` at the bottom right; five by
+five from `-2,2`. The middle is `0,0` whatever the grid's size, which is why
+sides are odd.
+
+```
+-1,1   0,1   1,1
+-1,0   0,0   1,0
+-1,-1  0,-1  1,-1
+```
+
+The same place names a cell everywhere: the workspace's name ("1·-1,0"), the
+binding `{ cell = [x, y] }`, the CLI's `layout cell X,Y`, an app rule's
+`cell = [x, y]`, and `query workspaces`, which gives each cell's `grid`
+(1-based) and `cell` (`[x, y]`). Names in a file are still read row by row.
+
 ## Moving
 
 | Key (seed config) | Command | What it does |
@@ -127,6 +146,7 @@ instead, as a window back from the Dock does when its cell changed meanwhile.
 | Alt+Shift+IJKL / arrows | `move_tile` | Swap with the tile beside, or carry the window into the next cell |
 | Alt+Cmd+IJKL | `go_to_cell` | Next cell of this grid |
 | Alt+H | `focus_default_cell` | The default cell, the center of the grid on screen |
+| — | `cell = [x, y]` | The cell at that place of the grid on screen; `cell = { at = [x, y], grid = N }` of grid N, on the display it is on, as `grid` |
 | Alt+Ctrl+IJKL / arrows | `focus_display` | The display in that direction, as subline's Mod+Ctrl |
 | Alt+Ctrl+Shift+IJKL / arrows | `move_window_to_display` | Carry the window to the display in that direction |
 | Alt+O | `show_mission_control_all` | Overview; again for the whole grid, again to close |
@@ -166,8 +186,14 @@ are `[settings.gestures]`'s.
 
 `grid = N` (1-based) in an app rule sends the window to grid N's current cell on
 the display the window opens on, even when grid N is on another display.
-`workspace` keeps its meaning (a cell by its index in the display's list, or by name), and
-`grid` wins when both are given.
+`cell = [x, y]` sends it to the cell at that place: of grid N with `grid`, else
+of the grid on screen on that display. A place outside the grid is a config
+error. `workspace` keeps its meaning (a cell by its index in the display's
+list, or by name); `cell` wins over `grid`'s current cell, and both over
+`workspace`.
+
+From the command line, `rift-grid-cli execute layout cell -1,1` goes to the top
+left cell of the grid on screen, and `--grid N` to grid N's.
 
 ## Menu bar
 

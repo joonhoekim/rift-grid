@@ -152,6 +152,12 @@ pub struct WorkspaceData {
     #[serde(default)]
     pub is_focused: bool,
     pub window_count: usize,
+    /// The grid (1-based) the workspace is a cell of, when workspaces form grids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<usize>,
+    /// The cell's place in its grid: `[x, y]` from the middle cell, y upward.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<crate::CellAt>,
     /// Workspace windows in logical column-major order when the layout has column semantics.
     /// Windows without a logical position follow in their existing stable order.
     pub windows: Vec<WindowData>,

@@ -6,6 +6,8 @@
 //! an empty grid another display shows already is given the first free grid.
 //! `move_grid_to_display` hands a grid to another display, from the overview.
 
+use rift_protocol::CellTarget;
+
 use super::{
     Changes, Command, DisplaySelector, Event, Presentation, Reactor, ReactorCommand,
     WorkspaceSwitchOrigin,
@@ -183,10 +185,13 @@ impl Reactor {
             }
             return Ok(());
         }
-        let (LayoutCommand::Grid(grid) | LayoutCommand::SendToGrid(grid)) = *command else {
+        let (LayoutCommand::Grid(grid)
+        | LayoutCommand::SendToGrid(grid)
+        | LayoutCommand::Cell(CellTarget { grid: Some(grid), .. })) = *command
+        else {
             return Err(event);
         };
-        let switch = matches!(command, LayoutCommand::Grid(_));
+        let switch = !matches!(command, LayoutCommand::SendToGrid(_));
         if !self.layout_manager.layout_engine.workspaces().grid_enabled() {
             return Err(event);
         }

@@ -194,6 +194,7 @@ fn app_rule_geometry_validation_rejects_invalid_values() {
         app_id: Some("com.example.Tool".into()),
         workspace: None,
         grid: None,
+        cell: None,
         floating: false,
         position: Some(AppRulePosition { x: -0.1, y: 1.1 }),
         size: Some(AppRuleDimensions {

@@ -1,14 +1,17 @@
 //! Workspaces as a grid of cells, read row by row from the top left. Where a
 //! direction leads comes from `common::grid_nav`.
 
+use rift_protocol::CellAt;
+
 use super::{Direction, SpaceId, VirtualWorkspaceId, WorkspaceStore};
 pub use crate::common::config::GRID_COUNT;
 use crate::common::config::{VirtualWorkspaceSettings, WorkspaceMode};
 use crate::common::grid_nav;
 
 /// The settings the store works with. When workspaces form grids, each display
-/// gets every cell of every grid, named by grid and cell: "2·5", or "2·Mail"
-/// when grid 2 names its cell 5. A display starts on grid 1's center.
+/// gets every cell of every grid, named by grid and place: "2·-1,1" for grid
+/// 2's top left cell of three by three, or "2·Mail" when grid 2 names it. A
+/// display starts on grid 1's center.
 pub(super) fn effective_settings(config: &VirtualWorkspaceSettings) -> VirtualWorkspaceSettings {
     let mut settings = config.clone();
     let Some(grid) = &config.grid_layout else {
@@ -133,21 +136,56 @@ impl WorkspaceStore {
         })
     }
 
-    /// Where an app rule puts a window: its `grid`'s current cell, else its
-    /// `workspace`.
+    /// The place, x,y from the middle cell, of the workspace at `index` within
+    /// its grid.
+    pub fn grid_place(&self, index: usize) -> Option<CellAt> {
+        self.grid_of(index).map(|_| {
+            let (rows, columns) = self.grid_shape();
+            CellAt::of_index(index % self.cells_per_grid(), rows, columns)
+        })
+    }
+
+    /// The cell at `at` of grid `grid` (0-based) on `space`; none outside the grid.
+    pub fn grid_cell_at(
+        &self,
+        space: SpaceId,
+        grid: usize,
+        at: CellAt,
+    ) -> Option<VirtualWorkspaceId> {
+        if !self.grid_enabled() || grid >= GRID_COUNT {
+            return None;
+        }
+        let (rows, columns) = self.grid_shape();
+        let cell = at.index(rows, columns)?;
+        self.workspace_ids(space).get(grid * self.cells_per_grid() + cell).copied()
+    }
+
+    /// Where an app rule puts a window: the cell at its `cell` of its `grid`,
+    /// or of the grid on screen without one; else its `grid`'s current cell;
+    /// else its `workspace`.
     pub(super) fn rule_workspace<'a>(
         &self,
         context: impl Into<super::WorkspaceContext<'a>>,
         selector: Option<&crate::common::config::WorkspaceSelector>,
         grid: Option<usize>,
+        cell: Option<CellAt>,
     ) -> Option<VirtualWorkspaceId> {
         let context = context.into();
-        grid.and_then(|grid| self.grid_current_cell(context.space, grid.checked_sub(1)?))
-            .or_else(|| {
-                selector
-                    .and_then(|selector| self.resolve_workspace(context, selector))
-                    .map(|target| target.id)
-            })
+        let space = context.space;
+        let grid = grid.and_then(|grid| grid.checked_sub(1));
+        cell.and_then(|at| {
+            let grid = grid.or_else(|| {
+                let active = self.active_workspace(space)?;
+                self.grid_of_workspace(space, active)
+            })?;
+            self.grid_cell_at(space, grid, at)
+        })
+        .or_else(|| grid.and_then(|grid| self.grid_current_cell(space, grid)))
+        .or_else(|| {
+            selector
+                .and_then(|selector| self.resolve_workspace(context, selector))
+                .map(|target| target.id)
+        })
     }
 
     pub(super) fn remember_grid_cell(&mut self, space: SpaceId, workspace: VirtualWorkspaceId) {
@@ -338,7 +376,18 @@ mod tests {
         assert_eq!(next(9, Direction::Right), None, "the row's end");
         assert_eq!(next(14, Direction::Right), None, "not into grid 2");
         assert_eq!(next(15, Direction::Up), None);
-        assert_eq!(store.list_workspaces(space)[22].1, "2·8");
+        assert_eq!(store.list_workspaces(space)[22].1, "2·0,0", "grid 2's middle");
+        assert_eq!(store.list_workspaces(space)[15].1, "2·-2,1", "its top left");
+        assert_eq!(store.grid_place(22), Some(CellAt::MIDDLE));
+        assert_eq!(store.grid_place(29), Some(CellAt::new(2, -1)));
+        assert_eq!(store.grid_cell_at(space, 1, CellAt::new(2, -1)), Some(ids[29]));
+        assert_eq!(store.grid_cell_at(space, 1, CellAt::new(-2, 1)), Some(ids[15]));
+        assert_eq!(
+            store.grid_cell_at(space, 1, CellAt::new(0, 2)),
+            None,
+            "above the grid"
+        );
+        assert_eq!(store.grid_cell_at(space, 1, CellAt::new(3, 0)), None);
 
         // The largest grids: nine of 9x9 on a display.
         let settings = VirtualWorkspaceSettings {
@@ -364,9 +413,11 @@ mod tests {
         let settings = effective_settings(&config.virtual_workspaces);
         let names = &settings.workspace_names;
         assert_eq!([&names[0], &names[1], &names[2], &names[3]], [
-            "1·Mail", "1·2", "1·Web", "1·4"
+            "1·Mail", "1·0,1", "1·Web", "1·-1,0"
         ]);
-        assert_eq!([&names[9], &names[18], &names[19]], ["2·1", "3·a", "3·2"]);
+        assert_eq!([&names[9], &names[13], &names[18], &names[19]], [
+            "2·-1,1", "2·0,0", "3·a", "3·0,1"
+        ]);
         assert_eq!(
             settings.default_workspace, 4,
             "grid 1's center, not upstream's setting"
@@ -417,7 +468,7 @@ mod tests {
         store.ensure_space_initialized(space);
         let ids = store.workspace_ids(space).to_vec();
         let resolve = |store: &WorkspaceStore, selector: Option<&WorkspaceSelector>, grid| {
-            store.rule_workspace(space, selector, grid).unwrap()
+            store.rule_workspace(space, selector, grid, None).unwrap()
         };
         assert_eq!(
             resolve(&store, None, Some(2)),
@@ -437,6 +488,41 @@ mod tests {
             "grid wins over workspace"
         );
         assert_eq!(resolve(&store, Some(&cell), None), ids[0]);
+    }
+
+    #[test]
+    fn an_app_rule_cell_is_a_place_in_its_grid_or_the_one_on_screen() {
+        use crate::common::config::{LayoutSettings, WorkspaceSelector};
+        let settings = VirtualWorkspaceSettings {
+            grid_layout: Some(crate::common::config::GridLayout::new(3, 3)),
+            ..Default::default()
+        };
+        let mut store = WorkspaceStore::new_with_config(&settings, &LayoutSettings::default());
+        let space = SpaceId::new(5);
+        store.ensure_space_initialized(space);
+        let ids = store.workspace_ids(space).to_vec();
+        let resolve = |store: &WorkspaceStore, grid, x, y| {
+            store.rule_workspace(
+                space,
+                Some(&WorkspaceSelector::Index(0)),
+                grid,
+                Some(CellAt::new(x, y)),
+            )
+        };
+        assert_eq!(
+            resolve(&store, Some(2), 1, -1),
+            Some(ids[17]),
+            "grid 2's bottom right"
+        );
+        assert_eq!(resolve(&store, None, -1, 1), Some(ids[0]), "grid 1 is on screen");
+        store.set_active_workspace(space, ids[22]);
+        assert_eq!(resolve(&store, None, 0, 1), Some(ids[19]), "now grid 3 is");
+        assert_eq!(
+            resolve(&store, Some(2), 2, 0),
+            Some(ids[13]),
+            "outside the grid: its current cell"
+        );
+        assert_eq!(resolve(&store, None, 2, 0), Some(ids[0]), "else the workspace");
     }
 
     #[test]

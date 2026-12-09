@@ -523,6 +523,7 @@ impl Reactor {
                 windows,
                 grid_cell: store.grid_cell(index),
                 grid: store.grid_of(index),
+                grid_place: store.grid_place(index),
                 grid_elsewhere: grid_elsewhere.at(self, Some(query_space), index),
                 layout_focus: store.last_focused_window(query_space, id),
                 index,

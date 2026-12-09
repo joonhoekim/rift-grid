@@ -1688,18 +1688,19 @@ impl WorkspaceStore {
             }));
         }
 
-        let (workspace, grid, floating, position, size, focus) =
-            rule_decision.map_or((None, None, false, None, None, false), |decision| {
+        let (workspace, grid, cell, floating, position, size, focus) =
+            rule_decision.map_or((None, None, None, false, None, None, false), |decision| {
                 (
                     decision.workspace,
                     decision.grid,
+                    decision.cell,
                     decision.floating,
                     decision.position,
                     decision.size,
                     decision.focus,
                 )
             });
-        let selected = self.rule_workspace(context, workspace.as_ref(), grid);
+        let selected = self.rule_workspace(context, workspace.as_ref(), grid, cell);
         if workspace.is_some() && selected.is_none() {
             warn!(
                 ?space,
@@ -2567,6 +2568,7 @@ mod tests {
             app_id: Some("com.example.unmanaged".into()),
             workspace: None,
             grid: None,
+            cell: None,
             floating: false,
             position: None,
             size: None,

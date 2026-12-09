@@ -26,6 +26,7 @@ pub struct AppRuleDecision {
     pub manage: Option<bool>,
     pub workspace: Option<WorkspaceSelector>,
     pub grid: Option<usize>,
+    pub cell: Option<rift_protocol::CellAt>,
     pub floating: bool,
     pub position: Option<AppRulePosition>,
     pub size: Option<AppRuleSize>,
@@ -239,6 +240,7 @@ impl AppRuleEngine {
             if title_change && !rule.matches_title() {
                 decision.workspace = None;
                 decision.grid = None;
+                decision.cell = None;
                 decision.focus = false;
             }
             decision
@@ -291,6 +293,7 @@ impl CompiledRule {
             app_id,
             workspace,
             grid,
+            cell,
             floating,
             position,
             size,
@@ -346,6 +349,7 @@ impl CompiledRule {
                 manage,
                 workspace,
                 grid,
+                cell,
                 floating,
                 position,
                 size: size.resize(),
@@ -469,6 +473,7 @@ mod tests {
                 manage: Some(true),
                 workspace: None,
                 grid: None,
+                cell: None,
                 floating: true,
                 position: Some(AppRulePosition { x: 0.4, y: 0.7 }),
                 size: Some(AppRuleSize { w: Some(640.0), h: Some(480.0) }),

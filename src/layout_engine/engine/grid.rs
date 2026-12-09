@@ -98,6 +98,18 @@ impl LayoutEngine {
                     _ => EventResponse::default(),
                 }
             }
+            LayoutCommand::Cell(rift_protocol::CellTarget { at, grid }) => {
+                let grid = match grid {
+                    Some(grid) => grid.checked_sub(1),
+                    None => self.active_grid(space),
+                };
+                match grid.and_then(|grid| self.workspaces.grid_cell_at(space, grid, at)) {
+                    Some(target) if Some(target) != self.workspaces.active_workspace(space) => {
+                        self.activate_workspace(window_store, space, target, None)
+                    }
+                    _ => EventResponse::default(),
+                }
+            }
             LayoutCommand::SendToGrid(grid) => self.send_to_grid(window_store, space, grid, None),
             LayoutCommand::SendWindowToGrid { window_id, grid } => {
                 self.send_to_grid(window_store, space, grid, Some(window_id))
@@ -593,7 +605,7 @@ mod tests {
             81,
             "9 grids of 9 cells"
         );
-        assert_eq!(engine.workspaces_mut().list_workspaces(space)[13].1, "2·5");
+        assert_eq!(engine.workspaces_mut().list_workspaces(space)[13].1, "2·0,0");
         assert_eq!(active(&engine), Some(cell(&mut engine, 4)), "grid 1, center");
 
         // Cells never lead into the next grid.
@@ -634,6 +646,29 @@ mod tests {
         );
         let nothing = run(&mut engine, &mut store, LayoutCommand::Grid(10));
         assert!(!nothing.changed, "there are nine grids");
+
+        // A cell by its place: x,y from the middle, y upward, in the grid on
+        // screen or in another.
+        let at = |x, y, grid| {
+            LayoutCommand::Cell(rift_protocol::CellTarget {
+                at: rift_protocol::CellAt::new(x, y),
+                grid,
+            })
+        };
+        let _ = run(&mut engine, &mut store, at(1, -1, None));
+        assert_eq!(
+            active(&engine),
+            Some(cell(&mut engine, 17)),
+            "grid 2's bottom right"
+        );
+        let _ = run(&mut engine, &mut store, at(-1, 1, Some(1)));
+        assert_eq!(active(&engine), Some(cell(&mut engine, 0)), "grid 1's top left");
+        let _ = run(&mut engine, &mut store, at(1, 0, None));
+        assert_eq!(active(&engine), Some(cell(&mut engine, 5)), "now in grid 1");
+        let outside = run(&mut engine, &mut store, at(2, 0, None));
+        assert!(!outside.changed, "past the grid's edge");
+        let _ = run(&mut engine, &mut store, at(0, 0, Some(2)));
+        assert_eq!(active(&engine), Some(cell(&mut engine, 13)));
 
         // A window sent to a grid lands on that grid's current cell; focus stays.
         let wid = WindowId::new(92, 1);

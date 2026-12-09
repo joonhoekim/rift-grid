@@ -163,6 +163,12 @@ pub struct AppWorkspaceRule {
     #[serde(default)]
     #[setting(custom)]
     pub grid: Option<usize>,
+    /// Workspace grid: send the window to the cell at this place, `[x, y]` from
+    /// the middle cell with y upward, of `grid`, or of the grid on screen without
+    /// one. Wins over `workspace`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[setting(custom)]
+    pub cell: Option<rift_protocol::CellAt>,
     #[serde(default)]
     #[setting(custom)]
     pub floating: bool,

@@ -194,7 +194,7 @@ show_empty = false
 # "where else is there something" and not only "where am I".
 mode = "all"
 # Labels rather than layout previews: the label is what the keybinding says.
-# Cells are named by grid and cell ("2·5"), as the keys say — `index`
+# Cells are named by grid and place ("2·-1,1"), as the keys say — `index`
 # would render from 0 and be off by one from the keymap.
 active_label = "name"
 display_style = "label"

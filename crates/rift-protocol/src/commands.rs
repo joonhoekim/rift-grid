@@ -150,6 +150,10 @@ pub enum LayoutCommand {
     /// Grid: show grid N (1-based) at its current cell.
     #[command(skip)]
     Grid(usize),
+    /// Grid: go to the cell at a place, x,y from the middle cell with y
+    /// upward, of grid N (1-based) or of the grid on screen.
+    #[command(skip)]
+    Cell(crate::CellTarget),
     /// Grid: send the focused window to grid N's (1-based) current cell.
     #[command(skip)]
     SendToGrid(usize),
