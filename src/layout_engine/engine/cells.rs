@@ -110,7 +110,11 @@ struct Probe(fn(i32) -> Option<u64>);
 
 impl Default for Probe {
     fn default() -> Self {
-        if cfg!(test) { Self(|_| Some(0)) } else { Self(process_started) }
+        if cfg!(test) {
+            Self(|_| Some(0))
+        } else {
+            Self(process_started)
+        }
     }
 }
 
@@ -161,7 +165,10 @@ impl LayoutEngine {
         // A place means another cell in a grid of another shape. A file from
         // before the shape was kept is taken as it is.
         if saved.shape.is_some() && saved.shape != self.grid_shape() {
-            tracing::warn!(?path, "The grid changed shape; windows start in the current cell");
+            tracing::warn!(
+                ?path,
+                "The grid changed shape; windows start in the current cell"
+            );
             return;
         }
         // Each display starts on the cell it showed, with `start = "last"`.
@@ -543,7 +550,11 @@ mod tests {
         let _ = fresh.handle_event(&mut fresh_store, LayoutEvent::SpaceExposed(space, size));
         observe(&mut fresh, &mut fresh_store, space, &[a]);
         let ids = fresh.workspaces.workspace_ids(space);
-        assert_eq!(fresh.workspaces.active_workspace(space), Some(ids[4]), "grid 1's center");
+        assert_eq!(
+            fresh.workspaces.active_workspace(space),
+            Some(ids[4]),
+            "grid 1's center"
+        );
         assert_eq!(fresh_store.workspace_for_window(a), Some(ids[5]));
 
         // Another Space, or a window it never saw, is left alone.

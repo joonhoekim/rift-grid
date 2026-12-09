@@ -720,8 +720,7 @@ impl BspLayoutSystem {
                 self.parent(child).and_then(|parent| self.children(parent)).is_some_and(
                     |[first, second]| {
                         let sibling = if first == child { second } else { first };
-                        self.preorder(sibling)
-                            .any(|node| self.participating_window(node).is_some())
+                        self.preorder(sibling).any(|node| self.participating_window(node).is_some())
                     },
                 )
             })
@@ -1098,7 +1097,10 @@ mod tests {
 
         let frames =
             calculate_frames(&system, layout, CGSize::new(1600.0, 1000.0), &Default::default());
-        assert_eq!(frames[&w(2)], CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(800.0, 1000.0)));
+        assert_eq!(
+            frames[&w(2)],
+            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(800.0, 1000.0))
+        );
         assert_eq!(
             frames[&w(3)],
             CGRect::new(CGPoint::new(800.0, 0.0), CGSize::new(800.0, 1000.0))
