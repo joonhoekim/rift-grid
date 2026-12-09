@@ -67,6 +67,9 @@ Merge rather than rebase, so `grid` never needs a force push:
 The second compiles the settings app's sources on their own and opens a hidden
 settings window; `--lib` does not build it.
 
+Small things already understood, such as this check failing with scroll bars
+always shown, are in [docs/known.md](docs/known.md).
+
 [docs/upstream.md](docs/upstream.md) lists where the fork hooks into upstream
 files, where merges conflict most, and upstream behavior that meets the grid.
 
