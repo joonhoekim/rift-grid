@@ -191,13 +191,15 @@ impl LayoutEngine {
             })
             .filter_map(|e| Some((window_id(e.pid, e.window)?, (SpaceId::new(e.space), e.index))))
             .collect();
+        // A file from before start times were kept says nothing: those are
+        // asked again, so the next file has them.
         cells.started = saved
             .windows
             .iter()
             .filter(|e| {
                 window_id(e.pid, e.window).is_some_and(|wid| cells.remembered.contains_key(&wid))
             })
-            .map(|e| (e.pid, e.started))
+            .filter_map(|e| Some((e.pid, Some(e.started?))))
             .collect();
         cells.layouts = saved
             .layouts
@@ -764,6 +766,43 @@ mod tests {
         observe(&mut engine, &mut store, SpaceId::new(9), &[a]);
         let ids = engine.workspaces.workspace_ids(SpaceId::new(9));
         assert_eq!(store.workspace_for_window(a), Some(ids[12]));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A file from before start times were kept: a window back in its cell
+    /// is written with its process's start, so a reused pid shows later.
+    #[test]
+    fn a_window_from_a_file_without_start_times_is_written_with_one() {
+        let path =
+            std::env::temp_dir().join(format!("rift-grid-cells-t-{}.json", std::process::id()));
+        let a = WindowId::new(10, 1);
+        let saved = Saved {
+            shape: Some((3, 3)),
+            windows: vec![Entry {
+                pid: 10,
+                window: 1,
+                space: 9,
+                index: 12,
+                started: None,
+            }],
+            shown: Vec::new(),
+            layouts: Vec::new(),
+        };
+        write_atomically(&path, &saved).unwrap();
+        let settings = VirtualWorkspaceSettings {
+            grid_layout: Some(crate::common::config::GridLayout::new(3, 3)),
+            ..Default::default()
+        };
+        let mut engine = LayoutEngine::new(&settings, &LayoutSettings::default());
+        engine.cells.probe = Probe(|_| Some(42));
+        let mut store = WindowStore::default();
+        engine.load_cells_from(&path);
+        observe(&mut engine, &mut store, SpaceId::new(9), &[a]);
+        let saved = engine.cells_changed(&store).expect("written with its start");
+        assert_eq!(
+            saved.windows.iter().map(|e| e.started).collect::<Vec<_>>(),
+            vec![Some(42)]
+        );
         let _ = std::fs::remove_file(&path);
     }
 
