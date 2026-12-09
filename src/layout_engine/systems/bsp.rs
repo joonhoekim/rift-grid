@@ -710,8 +710,23 @@ impl BspLayoutSystem {
         node
     }
 
+    /// Alternates by depth (a spiral), counting only the splits that divide the screen: a split
+    /// whose other side holds no participating window (minimized, not yet admitted) takes no room,
+    /// so the leaf beside it fills the whole tile and must split the way the parent would.
     fn orientation_for_leaf(&self, node: NodeId) -> Orientation {
-        if self.ancestors(node).count() % 2 == 1 {
+        let visible_splits = self
+            .ancestors(node)
+            .filter(|&child| {
+                self.parent(child).and_then(|parent| self.children(parent)).is_some_and(
+                    |[first, second]| {
+                        let sibling = if first == child { second } else { first };
+                        self.preorder(sibling)
+                            .any(|node| self.participating_window(node).is_some())
+                    },
+                )
+            })
+            .count();
+        if visible_splits % 2 == 0 {
             Orientation::Horizontal
         } else {
             Orientation::Vertical
@@ -1071,6 +1086,22 @@ mod tests {
         assert_eq!(
             calculate_frames(&system, cloned, size, &Default::default()),
             frames
+        );
+    }
+
+    #[test]
+    fn a_hidden_sibling_does_not_turn_the_next_split() {
+        let (mut system, layout) = tiled(&[1, 2]);
+        system.set_window_participation(w(1), false);
+        assert!(system.focus(layout, Focus::Select(w(2))).handled);
+        system.add_window_after_selection(layout, w(3));
+
+        let frames =
+            calculate_frames(&system, layout, CGSize::new(1600.0, 1000.0), &Default::default());
+        assert_eq!(frames[&w(2)], CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(800.0, 1000.0)));
+        assert_eq!(
+            frames[&w(3)],
+            CGRect::new(CGPoint::new(800.0, 0.0), CGSize::new(800.0, 1000.0))
         );
     }
 
