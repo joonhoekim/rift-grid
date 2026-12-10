@@ -5,6 +5,7 @@ use std::process::{self};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use rift_protocol::{EventKind, RiftRequest, RiftResponse};
 use rift_wm::actor::reactor::{self, DisplaySelector};
+use rift_wm::common::agent_setup;
 use rift_wm::common::config::{LayoutMode, WorkspaceSelector};
 use rift_wm::ipc::RiftMachClient;
 use rift_wm::layout_engine::{self as layout, LayoutCommand};
@@ -53,6 +54,48 @@ enum Commands {
         #[command(subcommand)]
         service: ServiceCommands,
     },
+    /// A short name for this command, as a link beside it (rgc by default)
+    Alias {
+        #[command(subcommand)]
+        action: AliasCommands,
+    },
+    /// The agent skill for driving rift-grid, linked where agents read skills
+    Skill {
+        #[command(subcommand)]
+        action: SkillCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum AliasCommands {
+    /// Link NAME to this command in its directory
+    Install {
+        #[arg(default_value = agent_setup::DEFAULT_ALIAS)]
+        name: String,
+    },
+    /// Take the link NAME away, if it is one to this command
+    Remove {
+        #[arg(default_value = agent_setup::DEFAULT_ALIAS)]
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum SkillCommands {
+    /// Write the skill to ~/.rift-grid/skills/rift-grid and link it into DIR
+    /// (~/.claude/skills by default); again brings it up to date
+    Install {
+        /// The skills directory of another agent
+        #[arg(long, value_name = "DIR")]
+        to: Option<PathBuf>,
+    },
+    /// Take the link away from DIR (~/.claude/skills by default)
+    Remove {
+        #[arg(long, value_name = "DIR")]
+        to: Option<PathBuf>,
+    },
+    /// Print the skill
+    Show,
 }
 
 #[derive(Subcommand)]
@@ -601,6 +644,8 @@ fn main() {
             );
             process::exit(0);
         }
+        Commands::Alias { action } => process::exit(run_alias(action)),
+        Commands::Skill { action } => process::exit(run_skill(action)),
         Commands::Subscribe {
             subscribe: SubscribeCommands::Mach { event },
         } => {
@@ -662,6 +707,94 @@ fn main() {
     }
 }
 
+/// This command's own path, `rift-grid-cli`, also when it runs by an alias.
+fn own_path() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find this command: {e}"))?;
+    if exe.file_name().is_some_and(|name| name == rift_protocol::names::CLI_BINARY) {
+        return Ok(exe);
+    }
+    match std::fs::read_link(&exe) {
+        Ok(target) if target.is_absolute() => Ok(target),
+        Ok(target) => Ok(exe.parent().map_or(target.clone(), |dir| dir.join(target))),
+        Err(_) => Ok(exe),
+    }
+}
+
+fn run_alias(action: AliasCommands) -> i32 {
+    let result = own_path().and_then(|cli| match action {
+        AliasCommands::Install { name } => {
+            agent_setup::install_alias(&cli, &name).map(|(link, made)| {
+                if made {
+                    format!("{} → {}", link.display(), cli.display())
+                } else {
+                    format!("{} is already a link to {}", link.display(), cli.display())
+                }
+            })
+        }
+        AliasCommands::Remove { name } => {
+            agent_setup::remove_alias(&cli, &name).map(|(link, removed)| {
+                if removed {
+                    format!("removed {}", link.display())
+                } else {
+                    format!("{} was not there", link.display())
+                }
+            })
+        }
+    });
+    report(result)
+}
+
+fn run_skill(action: SkillCommands) -> i32 {
+    let skills = |to: Option<PathBuf>| {
+        to.or_else(agent_setup::default_skills_dir)
+            .ok_or_else(|| "no home directory; give --to DIR".to_string())
+    };
+    let store = agent_setup::skill_store();
+    let result = match action {
+        SkillCommands::Show => {
+            print!("{}", agent_setup::SKILL);
+            return 0;
+        }
+        SkillCommands::Install { to } => skills(to).and_then(|dir| {
+            agent_setup::install_skill(&store, &dir).map(|(link, made)| {
+                let file = store.join("SKILL.md");
+                if made {
+                    format!("{} → {}", link.display(), store.display())
+                } else {
+                    format!(
+                        "updated {}; {} already links to it",
+                        file.display(),
+                        link.display()
+                    )
+                }
+            })
+        }),
+        SkillCommands::Remove { to } => skills(to).and_then(|dir| {
+            agent_setup::remove_skill(&store, &dir).map(|(link, removed)| {
+                if removed {
+                    format!("removed {}", link.display())
+                } else {
+                    format!("{} was not there", link.display())
+                }
+            })
+        }),
+    };
+    report(result)
+}
+
+fn report(result: Result<String, String>) -> i32 {
+    match result {
+        Ok(message) => {
+            println!("{message}");
+            0
+        }
+        Err(error) => {
+            eprintln!("Error: {error}");
+            1
+        }
+    }
+}
+
 fn build_request(command: Commands) -> Result<RiftRequest, String> {
     match command {
         Commands::Settings => Ok(RiftRequest::ExecuteCommand {
@@ -673,7 +806,7 @@ fn build_request(command: Commands) -> Result<RiftRequest, String> {
         Commands::Query { query } => build_query_request(query),
         Commands::Execute { command } => build_execute_request(command),
         Commands::Subscribe { subscribe } => build_subscribe_request(subscribe),
-        Commands::Service { .. } => Err(
+        Commands::Service { .. } | Commands::Alias { .. } | Commands::Skill { .. } => Err(
             "Service commands are handled locally and should not be sent to the rift server."
                 .to_string(),
         ),

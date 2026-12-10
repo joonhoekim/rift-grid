@@ -37,6 +37,8 @@ What subline set out to do, and this fork does on rift:
 | Focus stays in a cell its last window left, as in subline: rift-grid's invisible holder takes the keyboard there, in place of the desktop | `actor/reactor/cell_focus.rs`, `ui/home/holder.rs` | — |
 | Menu bar grid maps, one per grid in use, each display's in a frame of its own with `"displays"` | `ui/menu_bar/grid_map.rs` | `[settings.grid] grid_map` |
 | Window borders: sliding focused border, glow, hidden under the windows above | `ui/borders.rs`, `actor/reactor/borders.rs` | `[settings.grid.focus]`, `common/config/borders.rs` |
+| Cells by their place, x,y from the middle cell with y upward, as subline's: the names, `cell` and `send_to_cell`, the CLI's `layout cell` and `window move --cell`, app rules' `cell`, and `query workspaces`' `grid` and `cell` | `crates/rift-protocol/src/cell.rs`, `layout_engine/engine/grid.rs` | `[settings.grid] names` |
+| An agent skill and a short name for the CLI: `rift-grid-cli skill install` links the skill into `~/.claude/skills`, `rift-grid-cli alias install` makes `rgc` | `tools/agent/rift-grid/SKILL.md`, `common/agent_setup.rs` | — |
 | Settings app in subline's order (Input, Workspace, Shell, System): Grid, Cells and Focus pages, and the grid's sections on the Overview, Mouse & Trackpad and Menu Bar pages | `ui/settings/grid_pages.rs`, `ui/settings/grid_sidebar.rs` | — |
 | Drag and drop as in VS Code's editor groups: the tile under the pointer, five zones, a preview of where the window lands; replaces upstream's targeting (see [docs/upstream.md](docs/upstream.md)) | `actor/drag/dock.rs` | `[settings.drag_drop] drop_zone_fraction` |
 

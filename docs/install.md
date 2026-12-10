@@ -212,6 +212,26 @@ On first start rift-grid asks for:
 The entry is for the binary, `~/.local/bin/rift-grid`. Restart it after
 granting either one.
 
+## A short name, and the agent skill
+
+Both are optional, and both are links that the same command takes away.
+
+```sh
+rift-grid-cli alias install          # rgc → rift-grid-cli, beside it
+rift-grid-cli alias install grid     # or a name of your own
+rift-grid-cli skill install          # ~/.claude/skills/rift-grid
+rift-grid-cli skill install --to ~/.codex/skills   # another agent's skills
+```
+
+`alias install` links the name in the CLI's own directory and never replaces
+a file that is not its link. `skill install` writes the skill, built into the
+CLI, to `~/.rift-grid/skills/rift-grid/SKILL.md` and links the agent's skills
+directory to it; run it again after an update to bring the file up to date.
+`alias remove` and `skill remove` take them away, `skill show` prints the
+skill. The skill's source is `tools/agent/rift-grid/SKILL.md`: an agent reads
+the windows in each grid and cell, opens an app and puts its window in a
+cell, and moves windows without taking the user's view.
+
 ## Updating
 
 ```sh
