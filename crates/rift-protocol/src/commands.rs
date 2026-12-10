@@ -157,6 +157,14 @@ pub enum LayoutCommand {
     /// Grid: send the focused window to grid N's (1-based) current cell.
     #[command(skip)]
     SendToGrid(usize),
+    /// Grid: send a window, the focused one without an index, to the cell at a
+    /// place, of grid N (1-based) or of the grid on screen; the view stays.
+    #[command(skip)]
+    SendToCell {
+        cell: crate::CellTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_id: Option<u32>,
+    },
     /// Grid: send the window with this index to grid N's (1-based)
     /// current cell, as dropping it on a grid button in the overview does.
     #[command(skip)]

@@ -111,6 +111,19 @@ impl LayoutEngine {
                 }
             }
             LayoutCommand::SendToGrid(grid) => self.send_to_grid(window_store, space, grid, None),
+            LayoutCommand::SendToCell {
+                cell: rift_protocol::CellTarget { at, grid },
+                window_id,
+            } => {
+                let grid = match grid {
+                    Some(grid) => grid.checked_sub(1),
+                    None => self.active_grid(space),
+                };
+                match grid.and_then(|grid| self.workspaces.grid_cell_at(space, grid, at)) {
+                    Some(target) => self.send_to_workspace(window_store, space, target, window_id),
+                    None => EventResponse::default(),
+                }
+            }
             LayoutCommand::SendWindowToGrid { window_id, grid } => {
                 self.send_to_grid(window_store, space, grid, Some(window_id))
             }
@@ -134,6 +147,18 @@ impl LayoutEngine {
         else {
             return EventResponse::default();
         };
+        self.send_to_workspace(window_store, space, target, window_id)
+    }
+
+    /// Send a window, the focused one when no index is given, to the workspace
+    /// `target` on `space`; focus stays.
+    fn send_to_workspace(
+        &mut self,
+        window_store: &mut WindowStore,
+        space: SpaceId,
+        target: VirtualWorkspaceId,
+        window_id: Option<u32>,
+    ) -> EventResponse {
         let Some(index) = self.workspaces.workspace_ids(space).iter().position(|&id| id == target)
         else {
             return EventResponse::default();
@@ -680,6 +705,35 @@ mod tests {
             active(&engine),
             Some(cell(&mut engine, 13)),
             "focus stays in grid 2"
+        );
+
+        // A window sent to a cell by its place goes there; the view stays.
+        let send = |x, y, grid, window_id| LayoutCommand::SendToCell {
+            cell: rift_protocol::CellTarget {
+                at: rift_protocol::CellAt::new(x, y),
+                grid,
+            },
+            window_id,
+        };
+        let _ = run(
+            &mut engine,
+            &mut store,
+            send(-1, -1, Some(3), Some(wid.idx.get())),
+        );
+        assert_eq!(
+            store.workspace_for_window(wid),
+            Some(cell(&mut engine, 24)),
+            "grid 3's bottom left"
+        );
+        assert_eq!(active(&engine), Some(cell(&mut engine, 13)), "the view stays");
+        let outside = run(&mut engine, &mut store, send(0, 2, Some(1), Some(wid.idx.get())));
+        assert!(!outside.changed, "past the grid's edge");
+        assert_eq!(store.workspace_for_window(wid), Some(cell(&mut engine, 24)));
+        let _ = run(&mut engine, &mut store, send(1, 0, Some(1), Some(wid.idx.get())));
+        assert_eq!(
+            store.workspace_for_window(wid),
+            Some(cell(&mut engine, 5)),
+            "back for what follows"
         );
 
         // The window focused before is reached wherever it is, and back again.

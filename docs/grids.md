@@ -132,7 +132,7 @@ sides are odd.
 ```
 
 The same place names a cell everywhere: the workspace's name ("1·-1,0"), the
-binding `{ cell = [x, y] }`, the CLI's `layout cell X,Y`, an app rule's
+binding `{ cell = [x, y] }`, the CLI's `layout cell X,Y` and `window move --cell X,Y`, an app rule's
 `cell = [x, y]`, and `query workspaces`, which gives each cell's `grid`
 (1-based) and `cell` (`[x, y]`). Names in a file are still read row by row.
 
@@ -147,6 +147,7 @@ binding `{ cell = [x, y] }`, the CLI's `layout cell X,Y`, an app rule's
 | Alt+Cmd+IJKL | `go_to_cell` | Next cell of this grid |
 | Alt+H | `focus_default_cell` | The default cell, the center of the grid on screen |
 | — | `cell = [x, y]` | The cell at that place of the grid on screen; `cell = { at = [x, y], grid = N }` of grid N, on the display it is on, as `grid` |
+| — | `send_to_cell = { cell = [x, y] }` | Send the focused window to the cell at that place, or `window_id` (its `idx`) another; `cell = { at = [x, y], grid = N }` for grid N, on the display it is on. The view stays |
 | Alt+Ctrl+IJKL / arrows | `focus_display` | The display in that direction, as subline's Mod+Ctrl |
 | Alt+Ctrl+Shift+IJKL / arrows | `move_window_to_display` | Carry the window to the display in that direction |
 | Alt+O | `show_mission_control_all` | Overview; again for the whole grid, again to close |
@@ -194,6 +195,8 @@ list, or by name); `cell` wins over `grid`'s current cell, and both over
 
 From the command line, `rift-grid-cli execute layout cell -1,1` goes to the top
 left cell of the grid on screen, and `--grid N` to grid N's.
+`rift-grid-cli execute window move --cell -1,1 [--grid N] [--window IDX]` sends a
+window there, the focused one by default, and leaves the view where it is.
 
 ## Menu bar
 

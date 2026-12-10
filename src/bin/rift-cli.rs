@@ -233,6 +233,19 @@ enum WindowCommands {
         #[arg(long)]
         amount: f64,
     },
+    /// Grid: move a window, the focused one by default, to the cell at X,Y
+    /// from the middle cell (0,0) with y upward; the view stays where it is
+    Move {
+        /// The cell's place, as -1,1
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        cell: rift_protocol::CellAt,
+        /// Of grid N (1-9) in place of the grid on screen
+        #[arg(long)]
+        grid: Option<usize>,
+        /// The window: its `idx` from `query windows`, or its whole id as JSON
+        #[arg(long)]
+        window: Option<String>,
+    },
     /// Close a window as if Command-W was pressed
     Close {
         /// Optional window server ID; defaults to the focused window
@@ -893,6 +906,21 @@ fn map_window_command(cmd: WindowCommands) -> Result<CliCommand, String> {
         WindowCommands::ResizeBy { amount } => Ok(CliCommand::Reactor(reactor::Command::Layout(
             LayoutCommand::ResizeWindowBy { amount },
         ))),
+        WindowCommands::Move { cell, grid, window } => {
+            let window_id = window
+                .as_deref()
+                .map(|window| match window.trim().parse::<u32>() {
+                    Ok(idx) => Ok(idx),
+                    Err(_) => parse_window_id(window).map(|id| id.idx),
+                })
+                .transpose()?;
+            Ok(CliCommand::Reactor(reactor::Command::Layout(
+                LayoutCommand::SendToCell {
+                    cell: rift_protocol::CellTarget { at: cell, grid },
+                    window_id,
+                },
+            )))
+        }
         WindowCommands::Close { window_id } => {
             let window_server_id = window_id.as_deref().map(parse_window_server_id).transpose()?;
             Ok(CliCommand::Reactor(reactor::Command::Reactor(
@@ -1351,6 +1379,45 @@ mod tests {
             })
         );
         assert!(Cli::try_parse_from(["rift-cli", "execute", "layout", "cell", "5"]).is_err());
+    }
+
+    #[test]
+    fn a_window_is_moved_to_a_cell_by_its_place() {
+        let request = |args: &[&str]| {
+            let cli =
+                Cli::try_parse_from(["rift-cli", "execute", "window", "move"].iter().chain(args))
+                    .unwrap();
+            let Commands::Execute { command } = cli.command else {
+                panic!()
+            };
+            serde_json::to_value(build_execute_request(command).unwrap()).unwrap()
+        };
+        assert_eq!(
+            request(&["--cell", "-1,1"]),
+            serde_json::json!({
+                "execute_command": { "command": { "layout": { "send_to_cell": { "cell": [-1, 1] } } } }
+            })
+        );
+        let by_id = serde_json::json!({
+            "execute_command": { "command": { "layout": {
+                "send_to_cell": { "cell": { "at": [1, 0], "grid": 2 }, "window_id": 4291 }
+            } } }
+        });
+        assert_eq!(
+            request(&["--cell", "1,0", "--grid", "2", "--window", "4291"]),
+            by_id
+        );
+        assert_eq!(
+            request(&[
+                "--cell",
+                "1,0",
+                "--grid",
+                "2",
+                "--window",
+                r#"{"pid":68501,"idx":4291}"#
+            ]),
+            by_id
+        );
     }
 
     #[test]

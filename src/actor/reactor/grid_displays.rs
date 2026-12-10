@@ -187,11 +187,15 @@ impl Reactor {
         }
         let (LayoutCommand::Grid(grid)
         | LayoutCommand::SendToGrid(grid)
-        | LayoutCommand::Cell(CellTarget { grid: Some(grid), .. })) = *command
+        | LayoutCommand::Cell(CellTarget { grid: Some(grid), .. })
+        | LayoutCommand::SendToCell {
+            cell: CellTarget { grid: Some(grid), .. },
+            ..
+        }) = *command
         else {
             return Err(event);
         };
-        let switch = !matches!(command, LayoutCommand::SendToGrid(_));
+        let switch = matches!(command, LayoutCommand::Grid(_) | LayoutCommand::Cell(_));
         if !self.layout_manager.layout_engine.workspaces().grid_enabled() {
             return Err(event);
         }
@@ -216,12 +220,18 @@ impl Reactor {
         }
         // The window lands in the cell on screen there, and the focus goes with
         // it. When the grid is out of sight, the window goes on into it and the
-        // focus comes back.
-        let shown = self.layout_manager.layout_engine.active_grid(there) == Some(grid - 1);
+        // focus comes back. A window sent to a cell goes on into that cell, and
+        // the focus comes back.
+        let (window_id, to_cell) = match *command {
+            LayoutCommand::SendToCell { window_id, .. } => (window_id, true),
+            _ => (None, false),
+        };
+        let shown =
+            !to_cell && self.layout_manager.layout_engine.active_grid(there) == Some(grid - 1);
         self.handle_event_inner(Event::Command(Command::Reactor(
             ReactorCommand::MoveWindowToDisplay {
                 selector: DisplaySelector::Uuid(display),
-                window_id: None,
+                window_id,
             },
         )));
         self.space_state.command_space = Some(there);
@@ -376,6 +386,48 @@ mod tests {
             let focus = if shown { right } else { left };
             assert_eq!(reactor.raw_command_space(), Some(focus), "shown: {shown}");
         }
+    }
+
+    #[test]
+    fn a_window_sent_to_a_cell_of_a_grid_elsewhere_goes_there_and_the_view_stays() {
+        let (mut reactor, left, right) = two_displays();
+        let mut apps = Apps::new();
+        reactor.handle_events(apps.make_app_with_opts(
+            1,
+            make_windows(2),
+            Some(WindowId::new(1, 1)),
+            true,
+            true,
+        ));
+        reactor.handle_event(Event::ApplicationGloballyActivated(1));
+        apps.simulate_until_quiet(&mut reactor);
+        let (focused, other) = (WindowId::new(1, 1), WindowId::new(1, 2));
+        let shown_right = reactor.layout_manager.layout_engine.workspaces().active_workspace(right);
+
+        // Grid 2 is on the right; the window that is not focused goes to its
+        // top right cell, out of sight there.
+        reactor.handle_test_layout_command(LayoutCommand::SendToCell {
+            cell: CellTarget {
+                at: rift_protocol::CellAt::new(1, 1),
+                grid: Some(2),
+            },
+            window_id: Some(other.idx.get()),
+        });
+        apps.simulate_until_quiet(&mut reactor);
+        let target = reactor.layout_manager.layout_engine.workspaces().grid_cell_at(
+            right,
+            1,
+            rift_protocol::CellAt::new(1, 1),
+        );
+        assert_eq!(reactor.test_workspace_for_window(right, other), target);
+        assert_ne!(target, shown_right, "a cell out of sight");
+        assert_eq!(
+            reactor.layout_manager.layout_engine.workspaces().active_workspace(right),
+            shown_right,
+            "the right display still shows what it did"
+        );
+        assert_eq!(reactor.raw_command_space(), Some(left), "the focus stays left");
+        assert!(reactor.test_workspace_for_window(left, focused).is_some());
     }
 
     #[test]

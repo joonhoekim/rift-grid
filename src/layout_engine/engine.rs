@@ -2730,6 +2730,7 @@ impl LayoutEngine {
             | LayoutCommand::Grid(_)
             | LayoutCommand::Cell(_)
             | LayoutCommand::SendToGrid(_)
+            | LayoutCommand::SendToCell { .. }
             | LayoutCommand::SendWindowToGrid { .. }
             | LayoutCommand::MoveGridToDisplay { .. }
             | LayoutCommand::FocusRecentWindow => EventResponse::default(),
@@ -3272,6 +3273,7 @@ impl LayoutEngine {
             | LayoutCommand::Grid(_)
             | LayoutCommand::Cell(_)
             | LayoutCommand::SendToGrid(_)
+            | LayoutCommand::SendToCell { .. }
             | LayoutCommand::SendWindowToGrid { .. }
             | LayoutCommand::FocusRecentWindow => {
                 self.handle_grid_command(window_store, space, command)

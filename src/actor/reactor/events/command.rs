@@ -80,6 +80,7 @@ impl Reactor {
                 | LayoutCommand::Grid(_)
                 | LayoutCommand::Cell(_)
                 | LayoutCommand::SendToGrid(_)
+                | LayoutCommand::SendToCell { .. }
                 | LayoutCommand::SendWindowToGrid { .. }
                 | LayoutCommand::MoveGridToDisplay { .. }
                 | LayoutCommand::FocusRecentWindow
