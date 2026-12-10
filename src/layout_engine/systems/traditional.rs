@@ -598,19 +598,6 @@ impl TraditionalLayoutSystem {
 }
 
 impl TraditionalLayoutSystem {
-    pub(in crate::layout_engine) fn can_move_window(
-        &self,
-        layout: LayoutId,
-        window: WindowId,
-        direction: Direction,
-    ) -> bool {
-        self.window_participates(window)
-            && self
-                .tiles
-                .window_node(layout, window)
-                .is_some_and(|node| self.move_destination(node, direction).is_some())
-    }
-
     fn move_node(&mut self, layout: LayoutId, moving_node: NodeId, direction: Direction) -> bool {
         let map = &self.tiles.tree.map;
         let Some(old_parent) = moving_node.parent(map) else {

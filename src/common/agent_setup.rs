@@ -142,7 +142,7 @@ mod tests {
         assert!(made);
         assert_eq!(link, dir.path().join("rgc"));
         assert_eq!(fs::read_link(&link).unwrap(), cli);
-        assert_eq!(install_alias(&cli, "rgc").unwrap().1, false, "already there");
+        assert!(!install_alias(&cli, "rgc").unwrap().1, "already there");
 
         // Someone else's command of that name stays.
         fs::write(dir.path().join("grid"), "").unwrap();
@@ -150,13 +150,9 @@ mod tests {
         assert!(remove_alias(&cli, "grid").unwrap_err().contains("not a link"));
         assert!(dir.path().join("grid").exists());
 
-        assert_eq!(remove_alias(&cli, "rgc").unwrap().1, true);
+        assert!(remove_alias(&cli, "rgc").unwrap().1);
         assert!(fs::symlink_metadata(&link).is_err());
-        assert_eq!(
-            remove_alias(&cli, "rgc").unwrap().1,
-            false,
-            "nothing to take away"
-        );
+        assert!(!remove_alias(&cli, "rgc").unwrap().1, "nothing to take away");
 
         for name in ["", "a/b", "..", "rift-grid-cli"] {
             assert!(install_alias(&cli, name).is_err(), "{name:?}");
@@ -176,7 +172,7 @@ mod tests {
 
         // Again: the file is brought up to date, the link kept.
         fs::write(store.join("SKILL.md"), "old").unwrap();
-        assert_eq!(install_skill(&store, &skills).unwrap().1, false);
+        assert!(!install_skill(&store, &skills).unwrap().1);
         assert_eq!(fs::read_to_string(store.join("SKILL.md")).unwrap(), SKILL);
 
         // A skill of that name that is not ours stays.
@@ -185,7 +181,7 @@ mod tests {
         assert!(install_skill(&store, &other).unwrap_err().contains("already exists"));
         assert!(remove_skill(&store, &other).is_err());
 
-        assert_eq!(remove_skill(&store, &skills).unwrap().1, true);
+        assert!(remove_skill(&store, &skills).unwrap().1);
         assert!(fs::symlink_metadata(skills.join("rift-grid")).is_err());
         assert!(store.join("SKILL.md").exists(), "the file stays for other links");
     }

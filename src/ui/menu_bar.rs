@@ -512,7 +512,7 @@ fn render_inputs<'a>(
                 .iter()
                 .filter(move |workspace| {
                     if grid {
-                        grid_map::shown(display, workspace, settings)
+                        grid_map::shown(display, workspace)
                     } else {
                         match settings.mode {
                             MenuBarDisplayMode::All => {
@@ -529,7 +529,7 @@ fn render_inputs<'a>(
                     space: display.space,
                     workspace,
                     label: if grid {
-                        grid_map::label(display, workspace, settings)
+                        grid_map::label(display, workspace)
                     } else if show_windows {
                         Cow::Borrowed("")
                     } else {

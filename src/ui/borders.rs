@@ -864,7 +864,7 @@ impl Borders {
             self.focus = FocusBorder::new();
             None
         });
-        SHOWN.store(self.len() > 0, std::sync::atomic::Ordering::Relaxed);
+        SHOWN.store(!self.is_empty(), std::sync::atomic::Ordering::Relaxed);
         settle
     }
 
@@ -877,6 +877,8 @@ impl Borders {
     }
 
     pub fn len(&self) -> usize { self.borders.len() + usize::from(self.focus.border.is_some()) }
+
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
 }
 
 #[cfg(test)]

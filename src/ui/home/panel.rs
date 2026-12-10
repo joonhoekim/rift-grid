@@ -1079,11 +1079,11 @@ impl Controller {
         Slot { view }
     }
 
-    fn icon(&self, path: &PathBuf) -> Retained<NSImage> {
+    fn icon(&self, path: &std::path::Path) -> Retained<NSImage> {
         self.ivars()
             .icons
             .borrow_mut()
-            .entry(path.clone())
+            .entry(path.to_path_buf())
             .or_insert_with(|| {
                 NSWorkspace::sharedWorkspace()
                     .iconForFile(&NSString::from_str(&path.to_string_lossy()))
@@ -1392,7 +1392,7 @@ fn symbol(name: &str) -> Retained<NSImage> {
         &NSString::from_str(name),
         None,
     )
-    .unwrap_or_else(NSImage::new);
+    .unwrap_or_default();
     let config =
         objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(18.0, 0.0);
     image.imageWithSymbolConfiguration(&config).unwrap_or(image)

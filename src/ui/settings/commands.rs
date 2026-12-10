@@ -181,7 +181,7 @@ fn argument_rank(cmd: &WmCommand) -> Option<usize> {
         .position(|other| *other == o),
         Arg::Backwards(backwards) => Some(backwards as usize),
         Arg::Layout(mode) => pages::layouts().iter().position(|(_, other)| *other == mode),
-        Arg::WorkspaceIndex(i) | Arg::Workspace(WorkspaceSelector::Index(i)) => Some(i as usize),
+        Arg::WorkspaceIndex(i) | Arg::Workspace(WorkspaceSelector::Index(i)) => Some(i),
         _ => None,
     }
 }

@@ -42,6 +42,12 @@ pub(super) fn workspace_cap(settings: &VirtualWorkspaceSettings) -> usize {
     crate::common::config::MAX_WORKSPACES.max(cells)
 }
 
+/// What `move_grid` moved: the windows, and each cell as (source, target).
+pub(crate) type MovedGrid = (
+    Vec<crate::actor::app::WindowId>,
+    Vec<(VirtualWorkspaceId, VirtualWorkspaceId)>,
+);
+
 pub(crate) fn grid_dir(dir: Direction) -> grid_nav::Dir {
     match dir {
         Direction::Left => grid_nav::Dir::Left,
@@ -235,10 +241,7 @@ impl WorkspaceStore {
         source: SpaceId,
         target: SpaceId,
         grid: usize,
-    ) -> Option<(
-        Vec<crate::actor::app::WindowId>,
-        Vec<(VirtualWorkspaceId, VirtualWorkspaceId)>,
-    )> {
+    ) -> Option<MovedGrid> {
         if !self.grid_enabled() || grid >= GRID_COUNT || source == target {
             return None;
         }

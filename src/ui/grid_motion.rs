@@ -1204,7 +1204,7 @@ impl Hud {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         let text = CFString::from_str(&(view.grid + 1).to_string());
-        unsafe { self.number.setString(Some(&*(text.as_ref() as *const _ as *const AnyObject))) };
+        unsafe { self.number.setString(Some(&*(text.as_ref() as *const _))) };
         for (index, cell) in self.cells.iter().enumerate() {
             let tiles = view.tiles.get(index).map_or(&[][..], Vec::as_slice);
             // Windows with no tile, all floating, still light the cell.

@@ -141,11 +141,7 @@ fn border_color(
     set: fn(&mut ConfigSource, String),
 ) -> SettingsRow {
     let message = Rc::new(ValidationMessage::new(&f.ui));
-    let commit = f.assign(
-        move |s| get(s).clone(),
-        move |s, value| set(s, value),
-        Rc::downgrade(&message),
-    );
+    let commit = f.assign(move |s| get(s).clone(), set, Rc::downgrade(&message));
     let well = Rc::new(
         ColorWell::new(&f.ui)
             .on_change(move |rgba| commit(crate::common::config::borders::format_color(rgba))),

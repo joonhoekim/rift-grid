@@ -25,10 +25,11 @@ pub fn take_key(take: bool) {
     let marker = crate::common::config::data_dir().join("spotlight-key-taken");
     let enabled = unsafe { CGSIsSymbolicHotKeyEnabled(SHOW_SPOTLIGHT) };
     if take {
-        if enabled && set(false) {
-            if let Err(error) = std::fs::write(&marker, boot_time().to_string()) {
-                tracing::warn!(%error, "home: could not note that Spotlight's key is off");
-            }
+        if enabled
+            && set(false)
+            && let Err(error) = std::fs::write(&marker, boot_time().to_string())
+        {
+            tracing::warn!(%error, "home: could not note that Spotlight's key is off");
         }
         return;
     }

@@ -674,16 +674,6 @@ impl MasterStackLayoutSystem {
         }
     }
 
-    pub(in crate::layout_engine) fn can_move_window(
-        &self,
-        layout: LayoutId,
-        window: WindowId,
-        direction: Direction,
-    ) -> bool {
-        self.window_participates(window)
-            && self.shown(layout).move_target(layout, window, direction).is_some()
-    }
-
     fn move_selection(&mut self, layout: LayoutId, direction: Direction) -> bool {
         let Some((_, focused)) = self.tiles.focused_leaf(layout) else {
             return false;
@@ -926,7 +916,6 @@ mod tests {
         // Moving the master-area window right swaps it into the stack.
         let mut moved = system.clone();
         let _ = moved.focus(layout, Focus::Select(stack[0]));
-        assert!(moved.can_move_window(layout, stack[0], Direction::Right));
         assert!(
             moved
                 .edit_layout(layout, LayoutEdit::Move {

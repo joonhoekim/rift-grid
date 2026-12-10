@@ -17,7 +17,7 @@ use super::{
 use crate::actor::menu_bar::{DisplayWorkspaces, Workspace};
 use crate::actor::reactor;
 use crate::actor::wm_controller::WmCommand;
-use crate::common::config::{GridMaps, MenuBarSettings};
+use crate::common::config::GridMaps;
 use crate::layout_engine::LayoutCommand;
 use crate::sys::hotkey::Hotkey;
 
@@ -82,11 +82,7 @@ fn in_use(display: &DisplayWorkspaces, grid: Option<usize>) -> bool {
 
 /// Whether a cell's grid gets a map: the grid on screen always, the grids in use
 /// too unless only the grid on screen is asked for.
-pub(super) fn shown(
-    display: &DisplayWorkspaces,
-    workspace: &Workspace,
-    _settings: &MenuBarSettings,
-) -> bool {
+pub(super) fn shown(display: &DisplayWorkspaces, workspace: &Workspace) -> bool {
     workspace.grid == active_grid(display)
         || (maps() != GridMaps::Current && in_use(display, workspace.grid))
 }
@@ -94,11 +90,7 @@ pub(super) fn shown(
 /// The number before a cell's map: every map's, or a lone
 /// map's when other grids are in use and it would not be clear which grid is on
 /// screen.
-pub(super) fn label(
-    display: &DisplayWorkspaces,
-    workspace: &Workspace,
-    settings: &MenuBarSettings,
-) -> Cow<'static, str> {
+pub(super) fn label(display: &DisplayWorkspaces, workspace: &Workspace) -> Cow<'static, str> {
     let active = active_grid(display);
     let others = display.workspaces.iter().any(|w| w.grid != active && w.window_count > 0);
     let numbered = match maps() {

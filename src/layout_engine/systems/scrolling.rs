@@ -2359,20 +2359,6 @@ impl ScrollingLayoutSystem {
         })
     }
 
-    pub(in crate::layout_engine) fn can_move_window(
-        &self,
-        layout: LayoutId,
-        window: WindowId,
-        direction: Direction,
-    ) -> bool {
-        self.window_participates(window)
-            && self.layouts.get(layout).is_some_and(|state| {
-                state.arrangement.locate(window).is_some_and(|slot| {
-                    state.arrangement.move_destination(slot, direction, &self.inactive).is_some()
-                })
-            })
-    }
-
     fn move_selection(&mut self, layout: LayoutId, direction: Direction) -> bool {
         let Some(state) = self.layouts.get_mut(layout) else {
             return false;

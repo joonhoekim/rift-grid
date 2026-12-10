@@ -102,7 +102,8 @@ Upstream's code for all this is deleted, not bypassed, in `actor/drag.rs`
 (`hit_test_available`, hysteresis, the retry list), `model/drag.rs`
 (`source_neighbors`), `actor/reactor.rs` (`resolve_drag_preview`'s retry
 loop), `layout_engine/engine.rs` (`DropPreview`, `source_move_neighbors`, the
-same-slot refusal in `relocate_window_with_drop`) and `ui/mission_control.rs`
+same-slot refusal in `relocate_window_with_drop`), the layouts'
+`can_move_window` that only `source_move_neighbors` asked and `ui/mission_control.rs`
 (`move_drag`). When a
 merge conflicts there, keep the fork's side and carry over only what upstream
 fixed. `WindowDropAction::Move` is no longer produced by a drag; the layouts

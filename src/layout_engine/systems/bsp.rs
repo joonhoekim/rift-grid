@@ -1814,18 +1814,6 @@ impl BspLayoutSystem {
 }
 
 impl BspLayoutSystem {
-    pub(in crate::layout_engine) fn can_move_window(
-        &self,
-        layout: LayoutId,
-        window: WindowId,
-        direction: Direction,
-    ) -> bool {
-        self.window_participates(window)
-            && self
-                .node_for_window_in_layout(layout, window)
-                .is_some_and(|node| self.find_neighbor_leaf(node, direction).is_some())
-    }
-
     fn move_selection(&mut self, layout: LayoutId, direction: Direction) -> bool {
         let Some(sel) = self.selection_of_layout(layout) else {
             return false;

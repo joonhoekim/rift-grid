@@ -950,9 +950,10 @@ mod tests {
         let moved_intent = actor.intent().unwrap();
         assert_eq!(moved_intent.frame, moved);
         actor.set_preview(moved_intent, Some(moved));
-        let mut settings = DragDropSettings::default();
-        settings.drop_zone_fraction = 0.3;
-        actor.update_config(settings);
+        actor.update_config(DragDropSettings {
+            drop_zone_fraction: 0.3,
+            ..DragDropSettings::default()
+        });
         assert!(actor.intent().is_none());
         assert!(actor.target().is_none());
     }
