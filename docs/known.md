@@ -43,3 +43,17 @@ A fix would give the window a narrowest width that fits the widest layout
 editor with an always-shown scroll bar, so choosing a layout never has to widen
 it. Reported upstream: [acsandmann/rift#747](https://github.com/acsandmann/rift/issues/747). Upstream's CI does not
 run settings_native (`.github/workflows/rust.yml`), so it does not see this.
+
+## overview_shortcuts_override_global_bindings_only_while_open fails for a while
+
+Seen 2026-12-10, on `grid` after the merge of upstream 0.8.11.
+
+`actor::input::tests::overview_shortcuts_override_global_bindings_only_while_open`
+failed at `assert!(!key(120))` five times in a row over a few minutes, alone
+and in the whole suite, then passed with the same tree, also alone and twice
+in the whole suite. Nothing in the code changed between.
+
+The test makes real key events with `CGEvent::new_keyboard_event` (F2), so a
+likely cause is the machine's state at that moment, such as a modifier held or
+a key remapper (kanata) in the middle of something. Not confirmed. If it
+fails, run it again before looking at the code.
