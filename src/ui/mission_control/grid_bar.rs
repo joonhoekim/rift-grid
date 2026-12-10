@@ -1,6 +1,7 @@
 //! The grid buttons of a grid Overview, under the menu bar: a row per display,
 //! its name and then the grids on it. Dragging a button onto another display's
-//! row hands the grid to that display.
+//! row hands the grid to that display. Right-clicking one opens a row of the
+//! numbers 1 to 9 under the bar, to give the grid another number.
 
 use cgs::compositor::with_disabled_actions;
 
@@ -101,7 +102,51 @@ pub(crate) struct GridBar {
     /// A button pressed: its row and place, where the pointer went down, and
     /// whether it has moved far enough to be a drag.
     pressed: Option<((usize, usize), CGPoint, bool)>,
+    /// A button right-clicked: its row and place, and where the pointer went down.
+    secondary: Option<((usize, usize), CGPoint)>,
+    picker: Option<Picker>,
     scale: f64,
+}
+
+/// The numbers a grid can take, under the bar. While there is one, the number
+/// keys pick from it.
+struct Picker {
+    /// The grid (0-based) being renumbered.
+    grid: usize,
+    layer: Retained<CALayer>,
+    /// Each number's frame, in the bar.
+    frames: Vec<CGRect>,
+}
+
+impl Drop for Picker {
+    fn drop(&mut self) { crate::ui::grid_motion::set_grid_numbers_open(false); }
+}
+
+const PICK: CGSize = CGSize { width: 28.0, height: 24.0 };
+const PICK_GAP: f64 = 4.0;
+
+/// Where the numbers go for a button at `button`, in a bar `bar` in its
+/// parent: under the bar, centered on the button, kept in the parent `width`
+/// wide. The row's frame and each number's, in the bar.
+fn picker_layout(bar: CGRect, button: CGRect, width: f64) -> (CGRect, Vec<CGRect>) {
+    let count = GRID_COUNT as f64;
+    let row_width = 2.0 * PAD + count * PICK.width + (count - 1.0) * PICK_GAP;
+    let mid = button.origin.x + button.size.width / 2.0;
+    let x = (mid - row_width / 2.0)
+        .min(width - bar.origin.x - row_width - PAD)
+        .max(PAD - bar.origin.x);
+    let row = rect(x, bar.size.height + 6.0, row_width, PICK.height + 2.0 * PAD);
+    let frames = (0..GRID_COUNT)
+        .map(|i| {
+            rect(
+                PAD + i as f64 * (PICK.width + PICK_GAP),
+                PAD,
+                PICK.width,
+                PICK.height,
+            )
+        })
+        .collect();
+    (row, frames)
 }
 
 /// How far the pointer goes before pressing a button becomes dragging it.
@@ -168,6 +213,8 @@ impl GridBar {
             target,
             ghost: None,
             pressed: None,
+            secondary: None,
+            picker: None,
             scale,
         }
     }
@@ -176,8 +223,113 @@ impl GridBar {
 
     pub(crate) fn remove(&self) { with_disabled_actions(|| self.layer.removeFromSuperlayer()); }
 
-    /// Whether `local`, a point in the parent, is on the bar.
-    pub(crate) fn contains(&self, local: CGPoint) -> bool { contains(self.frame, local) }
+    /// Whether `local`, a point in the parent, is on the bar or its numbers.
+    pub(crate) fn contains(&self, local: CGPoint) -> bool {
+        contains(self.frame, local) || self.picker_frame().is_some_and(|f| contains(f, local))
+    }
+
+    /// The numbers' row, in the parent.
+    fn picker_frame(&self) -> Option<CGRect> {
+        let frame = self.picker.as_ref()?.layer.frame();
+        Some(rect(
+            frame.origin.x + self.frame.origin.x,
+            frame.origin.y + self.frame.origin.y,
+            frame.size.width,
+            frame.size.height,
+        ))
+    }
+
+    /// Note a right-click going down at `local`: false when it is on no
+    /// grid's button.
+    pub(crate) fn press_secondary(&mut self, local: CGPoint) -> bool {
+        let Some(button) =
+            self.button_at(local).filter(|&b| self.button(b).is_some_and(|b| !b.new))
+        else {
+            return false;
+        };
+        self.secondary = Some((button, local));
+        true
+    }
+
+    pub(crate) fn is_pressed_secondary(&self) -> bool { self.secondary.is_some() }
+
+    /// Let a right-click go at `local`: on the button it went down on, that
+    /// grid's numbers open.
+    pub(crate) fn release_secondary(&mut self, local: CGPoint) {
+        let Some((from, start)) = self.secondary.take() else {
+            return;
+        };
+        if (local.x - start.x).hypot(local.y - start.y) > DRAG_START
+            || self.button_at(local) != Some(from)
+        {
+            return;
+        }
+        let Some(grid) = self.button(from).map(|b| b.grid) else {
+            return;
+        };
+        self.open_picker(grid, self.frames[from.0][from.1]);
+    }
+
+    /// Show the numbers grid `grid` (0-based) can take, under its button at
+    /// `button`: its own lit, those other grids have outlined, as a number taken
+    /// is traded.
+    fn open_picker(&mut self, grid: usize, button: CGRect) {
+        self.close_picker();
+        let parent_width = self.layer.superlayer().map_or(0.0, |p| p.bounds().size.width);
+        let (row, frames) = picker_layout(self.frame, button, parent_width);
+        let taken: Vec<usize> = self
+            .groups
+            .iter()
+            .flat_map(|g| &g.buttons)
+            .filter(|b| !b.new)
+            .map(|b| b.grid)
+            .collect();
+        let layer = CALayer::layer();
+        with_disabled_actions(|| {
+            layer.setFrame(row);
+            layer.setContentsScale(self.scale);
+            layer.setCornerRadius(10.0);
+            layer.setBackgroundColor(Some(&color(0.06, 0.06, 0.08, 0.9)));
+            for (number, &frame) in frames.iter().enumerate() {
+                let shown = if number == grid {
+                    Shown::Here
+                } else if taken.contains(&number) {
+                    Shown::Elsewhere
+                } else {
+                    Shown::No
+                };
+                let button = BarButton {
+                    grid: number,
+                    shown,
+                    new: false,
+                };
+                layer.addSublayer(&button_layer(&button, frame, self.scale));
+            }
+            self.layer.addSublayer(&layer);
+        });
+        self.picker = Some(Picker { grid, layer, frames });
+        crate::ui::grid_motion::set_grid_numbers_open(true);
+    }
+
+    /// The grid (0-based) whose numbers are open.
+    pub(crate) fn picker_grid(&self) -> Option<usize> { self.picker.as_ref().map(|p| p.grid) }
+
+    pub(crate) fn has_picker(&self) -> bool { self.picker.is_some() }
+
+    pub(crate) fn close_picker(&mut self) {
+        if let Some(picker) = self.picker.take() {
+            with_disabled_actions(|| picker.layer.removeFromSuperlayer());
+        }
+    }
+
+    /// The grid being renumbered and the number (both 0-based) at `local`.
+    pub(crate) fn picked(&self, local: CGPoint) -> Option<(usize, usize)> {
+        let picker = self.picker.as_ref()?;
+        let frame = self.picker_frame()?;
+        let p = CGPoint::new(local.x - frame.origin.x, local.y - frame.origin.y);
+        let number = picker.frames.iter().position(|f| contains(*f, p))?;
+        Some((picker.grid, number))
+    }
 
     /// How deep the top edge that pans the overview under a dragged window is
     /// at `x`, for an edge `edge` deep elsewhere.
@@ -378,6 +530,25 @@ mod tests {
         assert_eq!(buttons[0][0].origin.x, buttons[1][0].origin.x, "buttons line up");
         let last = buttons[0][2];
         assert!((bar.size.width - (last.origin.x + last.size.width) - PAD).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_numbers_open_under_the_bar_and_stay_on_screen() {
+        let (bar, _, buttons) = layout(1000.0, 30.0, &[3]);
+        let (row, frames) = picker_layout(bar, buttons[0][1], 1000.0);
+        assert_eq!(frames.len(), GRID_COUNT);
+        assert!(row.origin.y >= bar.size.height, "under the bar");
+        let mid = |r: CGRect| r.origin.x + r.size.width / 2.0;
+        assert!((mid(row) - mid(buttons[0][1])).abs() < 1e-9, "under the button");
+        let last = frames[GRID_COUNT - 1];
+        assert!((row.size.width - (last.origin.x + last.size.width) - PAD).abs() < 1e-9);
+
+        // On a narrow parent the row is pushed back in from either edge.
+        let (bar, _, buttons) = layout(320.0, 30.0, &[1]);
+        let (row, _) = picker_layout(bar, buttons[0][0], 320.0);
+        assert!(bar.origin.x + row.origin.x >= PAD - 1e-9);
+        let (row, _) = picker_layout(bar, buttons[0][0], 200.0);
+        assert!(bar.origin.x + row.origin.x >= PAD - 1e-9, "the left edge wins");
     }
 
     #[test]

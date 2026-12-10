@@ -1023,6 +1023,9 @@ impl OverviewSession {
             .displays
             .iter()
             .position(|d| d.grid.bar.as_ref().is_some_and(GridBar::is_pressed));
+        if let Some(action) = self.grid_picker_input(input) {
+            return Some(action);
+        }
         match (input, pressed) {
             (&Input::PointerDown(p), _) => {
                 let d = self.displays.iter_mut().find(|d| contains(d.bounds, p))?;
@@ -1052,6 +1055,70 @@ impl OverviewSession {
                 }))
             }
             (&(Input::PointerUp(p) | Input::Click(p)), None) if self.on_grid_row(p) => Some(None),
+            _ => None,
+        }
+    }
+
+    /// A right-click on a grid button opens the numbers the grid can take; a
+    /// click on one, or its number key, gives it that number, trading with a
+    /// grid that had it, and a click anywhere else or Esc closes them. None when `input` is not theirs.
+    fn grid_picker_input(&mut self, input: &Input) -> Option<Option<OverviewAction>> {
+        use crate::layout_engine::LayoutCommand;
+        let open = self
+            .displays
+            .iter()
+            .position(|d| d.grid.bar.as_ref().is_some_and(GridBar::has_picker));
+        let secondary = self
+            .displays
+            .iter()
+            .position(|d| d.grid.bar.as_ref().is_some_and(GridBar::is_pressed_secondary));
+        match (input, open, secondary) {
+            (&Input::BeginPan(p), _, _) => {
+                for d in &mut self.displays {
+                    if let Some(bar) = d.grid.bar.as_mut() {
+                        bar.close_picker();
+                    }
+                }
+                let d = self.displays.iter_mut().find(|d| contains(d.bounds, p))?;
+                let at = d.local(p);
+                d.grid.bar.as_mut()?.press_secondary(at).then_some(None)
+            }
+            (&Input::Pan(_), _, Some(_)) => Some(None),
+            (&Input::EndPan(p), _, Some(i)) => {
+                let d = &mut self.displays[i];
+                let at = d.local(p);
+                d.grid.bar.as_mut()?.release_secondary(at);
+                Some(None)
+            }
+            (&Input::PointerDown(_), Some(_), _) => Some(None),
+            (&(Input::PointerUp(p) | Input::Click(p)), Some(i), _) => {
+                let picked = self.displays.iter().find_map(|d| {
+                    let bar = d.grid.bar.as_ref()?;
+                    bar.picked(d.local(p))
+                });
+                if let Some(bar) = self.displays[i].grid.bar.as_mut() {
+                    bar.close_picker();
+                }
+                Some(picked.filter(|(grid, to)| grid != to).map(|(grid, to)| {
+                    OverviewAction::Command(LayoutCommand::RenumberGrid {
+                        grid: grid + 1,
+                        to: to + 1,
+                    })
+                }))
+            }
+            (Input::Dismiss, Some(i), _) => {
+                self.displays[i].grid.bar.as_mut()?.close_picker();
+                Some(None)
+            }
+            (&Input::GridNumber(to), Some(i), _) => {
+                let bar = self.displays[i].grid.bar.as_mut()?;
+                let grid = bar.picker_grid()?;
+                bar.close_picker();
+                Some((to != grid + 1).then_some(OverviewAction::Command(
+                    LayoutCommand::RenumberGrid { grid: grid + 1, to },
+                )))
+            }
+            (Input::GridNumber(_), None, _) => Some(None),
             _ => None,
         }
     }

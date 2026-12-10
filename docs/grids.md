@@ -79,6 +79,13 @@ N means one place whichever display the focus is on.
   shows its next grid with windows, or else a free one. The focus stays on the
   giving display. A grid can't go to a display whose cells of it hold windows.
 
+- **Renumbering a grid**: in the overview, right-clicking a grid button (or
+  `rift-grid-cli execute layout renumber-grid <N> <TO>`) gives the grid
+  another number. A grid that had that number takes the old one: the two
+  trade. Nothing moves: each display keeps its windows, cells and layouts,
+  and only the numbers change, so Alt+N, app rules' `grid` and cell names
+  (`[settings.grid] names` goes by number) follow the new numbers.
+
 Two displays can show the same number only when both hold windows in it, as
 state from before this model may.
 
@@ -239,6 +246,10 @@ no display yet. The cells sit below the buttons.
   (above); the overview stays open on the result.
 - Dropping a window's tile on a button sends the window to that grid's current
   cell, as Alt+Ctrl+N does; the overview stays where it is.
+- Right-clicking a button opens the numbers 1 to 9 under the bar: the grid's
+  own lit, those of other grids in use outlined. Clicking one, or pressing its
+  number key (top row or keypad), renumbers the grid (above), trading with the
+  grid that had it; a click elsewhere or Esc closes them.
 
 Stages: the overview opens on the current cell at `zoom` with
 its neighbours around it; opening it again shows the whole grid, and a third time

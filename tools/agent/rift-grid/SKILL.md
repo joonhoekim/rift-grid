@@ -106,5 +106,6 @@ done
 | 창을 칸으로(화면 그대로) | `execute window move --cell X,Y [--grid N] [--window IDX]` |
 | 칸을 화면에 | `execute layout cell X,Y [--grid N]` |
 | 그리드를 화면에 | `execute layout grid N` |
+| 그리드 번호 바꾸기(그 번호의 그리드와 맞바꿈, 화면 그대로; 사용자가 말할 때만) | `execute layout renumber-grid N TO` |
 | 창으로 포커스 | `execute window focus --window-id '<id>'` |
 | 창 닫기(묻고) | `execute window close --window-id <window_server_id>` |

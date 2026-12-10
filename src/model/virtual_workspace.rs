@@ -15,7 +15,7 @@ use crate::common::log::trace_misc;
 use crate::layout_engine::systems::{self, LayoutSystemKind};
 
 mod grid;
-pub(crate) use grid::grid_dir;
+pub(crate) use grid::{grid_dir, swap_grid_index};
 
 use crate::layout_engine::workspaces::WorkspaceLayoutState;
 use crate::layout_engine::{Direction, LayoutId, LayoutSystem};

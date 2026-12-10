@@ -83,6 +83,7 @@ impl Reactor {
                 | LayoutCommand::SendToCell { .. }
                 | LayoutCommand::SendWindowToGrid { .. }
                 | LayoutCommand::MoveGridToDisplay { .. }
+                | LayoutCommand::RenumberGrid { .. }
                 | LayoutCommand::FocusRecentWindow
         );
         let (is_virtual_workspace_command, is_workspace_switch, requires_workspace_space) =

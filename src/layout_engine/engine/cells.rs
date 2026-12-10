@@ -119,6 +119,19 @@ impl Default for Probe {
 }
 
 impl Cells {
+    /// Grids `a` and `b` (0-based) of `cells` cells traded numbers: what waits
+    /// to be put back in one goes to the other.
+    pub(super) fn swap_grids(&mut self, a: usize, b: usize, cells: usize) {
+        use crate::model::virtual_workspace::swap_grid_index;
+        for (_, index) in self.remembered.values_mut() {
+            *index = swap_grid_index(*index, a, b, cells);
+        }
+        self.layouts = std::mem::take(&mut self.layouts)
+            .into_iter()
+            .map(|((space, index), layout)| ((space, swap_grid_index(index, a, b, cells)), layout))
+            .collect();
+    }
+
     pub(super) fn forget_app(&mut self, pid: i32) {
         self.remembered.retain(|wid, _| wid.pid != pid);
         self.started.remove(&pid);

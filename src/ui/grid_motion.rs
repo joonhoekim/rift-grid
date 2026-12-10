@@ -119,6 +119,33 @@ pub fn set_overview_open(open: bool) {
 
 pub fn overview_open() -> bool { OVERVIEW_OPEN.load(std::sync::atomic::Ordering::Relaxed) }
 
+static GRID_NUMBERS_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Note whether the Overview shows the numbers a grid can take, so that the
+/// number keys pick one of them.
+pub fn set_grid_numbers_open(open: bool) {
+    GRID_NUMBERS_OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The number (1-9) the key `keycode` types, on the top row or the keypad,
+/// while the Overview shows the numbers a grid can take.
+pub fn grid_number_key(keycode: u16) -> Option<usize> {
+    GRID_NUMBERS_OPEN
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .then(|| number_key(keycode))?
+}
+
+/// The number (1-9) the key `keycode` types, on the top row or the keypad.
+fn number_key(keycode: u16) -> Option<usize> {
+    const TOP_ROW: [u16; 9] = [18, 19, 20, 21, 23, 22, 26, 28, 25];
+    const KEYPAD: [u16; 9] = [83, 84, 85, 86, 87, 88, 89, 91, 92];
+    TOP_ROW
+        .iter()
+        .position(|&key| key == keycode)
+        .or_else(|| KEYPAD.iter().position(|&key| key == keycode))
+        .map(|index| index + 1)
+}
+
 /// Whether Reduce motion is on in the Accessibility settings, asked of the
 /// system at most once a second.
 pub fn system_reduces_motion() -> bool {
@@ -1264,6 +1291,20 @@ impl Hud {
 #[cfg(test)]
 mod map_tests {
     use super::*;
+
+    #[test]
+    fn number_keys_are_read_on_the_top_row_and_the_keypad() {
+        // The flag that lets the Overview take them is global, so it is not
+        // set here: other tests read keys meanwhile.
+        assert_eq!(number_key(18), Some(1));
+        assert_eq!(number_key(26), Some(7));
+        assert_eq!(number_key(25), Some(9));
+        assert_eq!(number_key(83), Some(1), "the keypad");
+        assert_eq!(number_key(92), Some(9));
+        assert_eq!(number_key(29), None, "0 is no grid");
+        assert_eq!(number_key(53), None);
+        assert_eq!(grid_number_key(26), None, "the numbers are not open");
+    }
 
     #[test]
     fn a_map_cell_draws_its_tiles_again_in_place_of_the_old() {

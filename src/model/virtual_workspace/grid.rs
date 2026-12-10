@@ -48,6 +48,16 @@ pub(crate) type MovedGrid = (
     Vec<(VirtualWorkspaceId, VirtualWorkspaceId)>,
 );
 
+/// Where the workspace at `index` is once grids `a` and `b` (0-based) of
+/// `cells` cells trade numbers.
+pub(crate) fn swap_grid_index(index: usize, a: usize, b: usize, cells: usize) -> usize {
+    match index / cells.max(1) {
+        grid if grid == a => b * cells + index % cells,
+        grid if grid == b => a * cells + index % cells,
+        _ => index,
+    }
+}
+
 pub(crate) fn grid_dir(dir: Direction) -> grid_nav::Dir {
     match dir {
         Direction::Left => grid_nav::Dir::Left,
@@ -282,6 +292,53 @@ impl WorkspaceStore {
         Some((moved, pairs))
     }
 
+    /// Give grid `a` (0-based) number `b` and grid `b` number `a`, on every
+    /// display: each cell's workspace trades places, and so names, with the
+    /// same cell of the other grid, keeping its windows, layout and focus, so
+    /// nothing on screen moves. False when either is not a grid, or they are
+    /// the same.
+    pub(crate) fn swap_grids(&mut self, a: usize, b: usize) -> bool {
+        if !self.grid_enabled() || a >= GRID_COUNT || b >= GRID_COUNT || a == b {
+            return false;
+        }
+        let cells = self.cells_per_grid();
+        let mut spaces: Vec<SpaceId> = self.order.iter().map(|&id| self[id].space).collect();
+        spaces.sort_unstable();
+        spaces.dedup();
+        for space in spaces {
+            let ids = self.workspace_ids(space);
+            if ids.len() < GRID_COUNT * cells {
+                continue;
+            }
+            for cell in 0..cells {
+                let (x, y) = (ids[a * cells + cell], ids[b * cells + cell]);
+                let (Some(px), Some(py)) = (
+                    self.order.iter().position(|&id| id == x),
+                    self.order.iter().position(|&id| id == y),
+                ) else {
+                    continue;
+                };
+                self.order.swap(px, py);
+                let [wx, wy] = self.workspaces.get_disjoint_mut([x, y]).expect("two workspaces");
+                std::mem::swap(&mut wx.name, &mut wy.name);
+            }
+            let (ga, gb) = (
+                self.grid_current.remove(&(space, a)),
+                self.grid_current.remove(&(space, b)),
+            );
+            if let Some(id) = ga {
+                self.grid_current.insert((space, b), id);
+            }
+            if let Some(id) = gb {
+                self.grid_current.insert((space, a), id);
+            }
+            if let Some(index) = self.shown_before.get_mut(&space) {
+                *index = swap_grid_index(*index, a, b, cells);
+            }
+        }
+        true
+    }
+
     fn grid_of_workspace(&self, space: SpaceId, workspace: VirtualWorkspaceId) -> Option<usize> {
         let index = self.workspace_ids(space).iter().position(|&id| id == workspace)?;
         self.grid_of(index)
@@ -457,6 +514,57 @@ mod tests {
             panic!()
         };
         assert!(error.contains("shape changed"), "{error}");
+    }
+
+    #[test]
+    fn grids_trade_numbers_on_every_display_keeping_what_they_hold() {
+        use crate::common::config::LayoutSettings;
+        let settings = VirtualWorkspaceSettings {
+            grid_layout: Some(crate::common::config::GridLayout::new(3, 3)),
+            ..Default::default()
+        };
+        let mut store = WorkspaceStore::new_with_config(&settings, &LayoutSettings::default());
+        let (left, right) = (SpaceId::new(5), SpaceId::new(6));
+        store.ensure_space_initialized(left);
+        store.ensure_space_initialized(right);
+        let before = |space| store.workspace_ids(space);
+        let (old_left, old_right) = (before(left), before(right));
+        store.remember_grid_cell(left, old_left[1]);
+        let names = |store: &WorkspaceStore, ids: &[VirtualWorkspaceId]| {
+            ids.iter().map(|&id| store[id].name.clone()).collect::<Vec<_>>()
+        };
+        let old_names = names(&store, &store.workspace_ids(left));
+
+        assert!(store.swap_grids(0, 2));
+        for (space, old) in [(left, &old_left), (right, &old_right)] {
+            let now = store.workspace_ids(space);
+            assert_eq!(now[18..27], old[0..9], "grid 1's cells are grid 3's now");
+            assert_eq!(now[0..9], old[18..27]);
+            assert_eq!(now[9..18], old[9..18], "grid 2 stays");
+        }
+        assert_eq!(
+            names(&store, &store.workspace_ids(left)),
+            old_names,
+            "names go by place"
+        );
+        assert_eq!(store[old_left[1]].name, "3·0,1");
+        assert_eq!(
+            store.grid_current_cell(left, 2),
+            Some(old_left[1]),
+            "its current cell too"
+        );
+        assert_eq!(
+            store.grid_current_cell(left, 0),
+            Some(old_left[22]),
+            "the other's center"
+        );
+
+        assert!(!store.swap_grids(1, 1));
+        assert!(!store.swap_grids(0, 9));
+        assert!(store.swap_grids(2, 0));
+        assert_eq!(store.workspace_ids(left), old_left, "and back");
+        assert_eq!(swap_grid_index(19, 0, 2, 9), 1);
+        assert_eq!(swap_grid_index(12, 0, 2, 9), 12);
     }
 
     #[test]

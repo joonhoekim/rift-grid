@@ -171,6 +171,22 @@ impl Reactor {
         }
     }
 
+    /// Give grid `grid` (1-based) the number `to`, the grid that had it taking
+    /// `grid`'s; nothing on screen moves.
+    fn renumber_grid(&mut self, grid: usize, to: usize) {
+        let (Some(a), Some(b)) = (grid.checked_sub(1), to.checked_sub(1)) else {
+            return;
+        };
+        if !self.layout_manager.layout_engine.swap_grids(a, b) {
+            return;
+        }
+        let mut changes = Changes::default();
+        for (space, _) in self.grid_displays() {
+            changes.workspace_changed(space);
+        }
+        self.finish(changes, None, None);
+    }
+
     /// Run a grid command on the display its grid is on. Other events come back.
     pub(super) fn handle_grid_display_event(&mut self, event: Event) -> Result<(), Event> {
         let Event::Command(Command::Layout(command)) = &event else {
@@ -183,6 +199,12 @@ impl Reactor {
                 let display = display.clone();
                 self.hand_grid_over(grid, &display);
             }
+            return Ok(());
+        }
+        if let LayoutCommand::RenumberGrid { grid, to } = *command
+            && self.layout_manager.layout_engine.workspaces().grid_enabled()
+        {
+            self.renumber_grid(grid, to);
             return Ok(());
         }
         let (LayoutCommand::Grid(grid)
@@ -428,6 +450,76 @@ mod tests {
         );
         assert_eq!(reactor.raw_command_space(), Some(left), "the focus stays left");
         assert!(reactor.test_workspace_for_window(left, focused).is_some());
+    }
+
+    #[test]
+    fn a_grid_renumbered_keeps_its_windows_and_display() {
+        let (mut reactor, left, right) = two_displays();
+        let mut apps = Apps::new();
+        reactor.handle_events(apps.make_app_with_opts(
+            1,
+            make_windows(1),
+            Some(WindowId::new(1, 1)),
+            true,
+            true,
+        ));
+        apps.simulate_until_quiet(&mut reactor);
+        let window = WindowId::new(1, 1);
+        let shown = |reactor: &Reactor, space| {
+            reactor.layout_manager.layout_engine.workspaces().active_workspace(space)
+        };
+        let (on_left, on_right) = (shown(&reactor, left), shown(&reactor, right));
+        let cell = reactor.test_workspace_for_window(left, window);
+        assert!(cell.is_some());
+
+        // To a number no grid is on: grid 1 is grid 5 now.
+        reactor.handle_test_layout_command(LayoutCommand::RenumberGrid { grid: 1, to: 5 });
+        assert_eq!((grid(&reactor, left), grid(&reactor, right)), (Some(4), Some(1)));
+        assert_eq!(
+            (shown(&reactor, left), shown(&reactor, right)),
+            (on_left, on_right)
+        );
+        assert_eq!(reactor.test_workspace_for_window(left, window), cell);
+
+        // To the number of the grid on the right: the two trade.
+        reactor.handle_test_layout_command(LayoutCommand::RenumberGrid { grid: 5, to: 2 });
+        assert_eq!((grid(&reactor, left), grid(&reactor, right)), (Some(1), Some(4)));
+        assert_eq!(
+            (shown(&reactor, left), shown(&reactor, right)),
+            (on_left, on_right)
+        );
+        assert_eq!(reactor.test_workspace_for_window(left, window), cell);
+
+        // Off the middle cell on both, the two trade again: each display keeps
+        // its cell.
+        let at = |x, y| {
+            LayoutCommand::Cell(CellTarget {
+                at: rift_protocol::CellAt::new(x, y),
+                grid: None,
+            })
+        };
+        reactor.handle_test_layout_command(at(0, 1));
+        reactor.space_state.command_space = Some(right);
+        reactor.handle_test_layout_command(at(1, 0));
+        reactor.space_state.command_space = Some(left);
+        let (on_left, on_right) = (shown(&reactor, left), shown(&reactor, right));
+        assert_ne!(on_left, on_right);
+        reactor.handle_test_layout_command(LayoutCommand::RenumberGrid { grid: 5, to: 2 });
+        assert_eq!(
+            (shown(&reactor, left), shown(&reactor, right)),
+            (on_left, on_right)
+        );
+        reactor.handle_test_layout_command(LayoutCommand::RenumberGrid { grid: 2, to: 5 });
+        assert_eq!(
+            (shown(&reactor, left), shown(&reactor, right)),
+            (on_left, on_right)
+        );
+
+        // Alt+2 goes to the left display now.
+        reactor.handle_test_layout_command(LayoutCommand::Grid(5));
+        assert_eq!(reactor.raw_command_space(), Some(right));
+        reactor.handle_test_layout_command(LayoutCommand::Grid(2));
+        assert_eq!(reactor.raw_command_space(), Some(left));
     }
 
     #[test]

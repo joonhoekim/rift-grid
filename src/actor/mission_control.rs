@@ -81,9 +81,20 @@ pub enum Input {
     BeginPan(CGPoint),
     Pan(CGPoint),
     EndPan(CGPoint),
-    Scroll { point: CGPoint, delta: CGPoint },
-    Zoom { point: CGPoint, delta: CGPoint },
-    Magnify { point: CGPoint, factor: f64 },
+    Scroll {
+        point: CGPoint,
+        delta: CGPoint,
+    },
+    Zoom {
+        point: CGPoint,
+        delta: CGPoint,
+    },
+    Magnify {
+        point: CGPoint,
+        factor: f64,
+    },
+    /// A number key while the grid numbers are open (`ui/grid_motion.rs`), 1-9.
+    GridNumber(usize),
 }
 
 impl Input {
@@ -142,6 +153,9 @@ impl Input {
         }
         if (123..=126).contains(&keycode) && flags.contains(CGEventFlags::MaskShift) {
             return None;
+        }
+        if let Some(number) = crate::ui::grid_motion::grid_number_key(keycode) {
+            return Some(Self::GridNumber(number));
         }
         Some(match keycode {
             53 => Self::Dismiss,

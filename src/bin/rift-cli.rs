@@ -449,6 +449,9 @@ enum LayoutCommands {
         #[command(flatten)]
         display: DisplaySelectionArgs,
     },
+    /// Grid: give grid N (1-9) the number TO; a grid that had it takes N.
+    /// Windows and displays stay as they are
+    RenumberGrid { grid: usize, to: usize },
     /// Focus the window focused before this one, in whatever cell it is; again goes back
     FocusRecentWindow,
 }
@@ -1198,6 +1201,9 @@ fn map_layout_command(cmd: LayoutCommands) -> Result<CliCommand, String> {
                 grid,
                 display: display.into_selector()?,
             }),
+        )),
+        LayoutCommands::RenumberGrid { grid, to } => Ok(CliCommand::Reactor(
+            reactor::Command::Layout(LayoutCommand::RenumberGrid { grid, to }),
         )),
         LayoutCommands::FocusRecentWindow => Ok(CliCommand::Reactor(reactor::Command::Layout(
             LayoutCommand::FocusRecentWindow,

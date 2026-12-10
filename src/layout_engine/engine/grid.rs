@@ -177,6 +177,17 @@ impl LayoutEngine {
     /// Hand grid `grid` (0-based) from `source` to `target`, a display of
     /// `target_size`, which then shows it at its current cell. The focus stays
     /// where it is. Returns the windows moved, or `None` when the grid can't go.
+    /// Give grid `a` (0-based) number `b` and grid `b` number `a`; what is on
+    /// screen stays. False when nothing changed.
+    pub(crate) fn swap_grids(&mut self, a: usize, b: usize) -> bool {
+        if !self.workspaces.swap_grids(a, b) {
+            return false;
+        }
+        let (rows, columns) = self.workspaces.grid_shape();
+        self.cells.swap_grids(a, b, rows * columns);
+        true
+    }
+
     pub(crate) fn move_grid_to_space(
         &mut self,
         window_store: &mut WindowStore,

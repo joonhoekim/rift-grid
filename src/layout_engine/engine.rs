@@ -2733,6 +2733,7 @@ impl LayoutEngine {
             | LayoutCommand::SendToCell { .. }
             | LayoutCommand::SendWindowToGrid { .. }
             | LayoutCommand::MoveGridToDisplay { .. }
+            | LayoutCommand::RenumberGrid { .. }
             | LayoutCommand::FocusRecentWindow => EventResponse::default(),
             LayoutCommand::JoinWindow(_)
             | LayoutCommand::ConsumeOrExpelWindow(_)

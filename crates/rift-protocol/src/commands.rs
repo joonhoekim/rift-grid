@@ -176,6 +176,10 @@ pub enum LayoutCommand {
         display: DisplaySelector,
         grid: usize,
     },
+    /// Grid: give grid N (1-based) the number `to`; a grid that had it takes
+    /// N. Windows, cells and displays stay as they are.
+    #[command(skip)]
+    RenumberGrid { grid: usize, to: usize },
     /// Focus the window that had the focus before the current one, in whatever
     /// cell it is; again goes back.
     #[command(group = 1, label = "Focus recent window", order = 14)]
