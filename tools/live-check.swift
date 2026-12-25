@@ -113,7 +113,9 @@ func check(display wanted: String?) throws {
     let config = (try riftCLI(["execute", "config", "get"]) as? [String: Any])?["settings"] as? [String: Any] ?? [:]
     let ui = config["ui"] as? [String: Any] ?? [:]
     let enabled = { (key: String) -> Bool in (ui[key] as? [String: Any])?["enabled"] as? Bool ?? false }
-    let moves = (config["grid"] as? [String: Any])?["moves"] as? [String: Any] ?? [:]
+    let gridSettings = config["grid"] as? [String: Any] ?? [:]
+    let moves = gridSettings["moves"] as? [String: Any] ?? [:]
+    let borders = (gridSettings["focus"] as? [String: Any])?["border"] as? Bool ?? false
     let pan = moves["pan"] as? Bool ?? true, map = moves["map"] as? Bool ?? true
     let displays = try riftCLI(["query", "displays"]) as? [[String: Any]] ?? []
     record("rift.displays", !displays.isEmpty, "\(displays.count) displays")
@@ -200,7 +202,7 @@ func check(display wanted: String?) throws {
            "A \(a.integral) B \(b.integral), A on screen \(onServer(serverIds["rift-check A"]).integral)")
 
     // Borders: bands around the focused window, ordered just above it.
-    if enabled("borders") {
+    if borders {
         _ = try riftCLI(["execute", "window", "focus", "--window-id", riftIds["rift-check A"] ?? "",
                          "--window-server-id", "\(serverIds["rift-check A"]!)"])
         var bands: [ServerWindow] = []
@@ -263,19 +265,20 @@ func check(display wanted: String?) throws {
     record("grid.cell-return", back, "\(opposite): test windows back where they were")
     Thread.sleep(forTimeInterval: 1.2)
 
-    // The overview: its own windows over each display, gone when dismissed.
+    // The overview: its own windows over each display, gone when dismissed. They
+    // are just above the menu bar; the borders, on layer 0, do not count.
     if enabled("mission_control") {
         _ = try riftCLI(["execute", "mission-control", "show-all"])
         var covered = 0
         let open = poll(1.5, every: 0.03) {
-            covered = serverWindows().filter { $0.pid == rift && $0.layer >= 100 && $0.bounds.width > 400 }.count
+            covered = serverWindows().filter { $0.pid == rift && $0.layer > 0 && $0.bounds.width > 400 }.count
             return covered >= 1
         }
         record("overview.open", open, "\(covered) overview windows")
         Thread.sleep(forTimeInterval: 0.6)
         _ = try riftCLI(["execute", "mission-control", "dismiss"])
         let closed = poll(1.5, every: 0.03) {
-            !serverWindows().contains { $0.pid == rift && $0.layer >= 100 && $0.bounds.width > 400 }
+            !serverWindows().contains { $0.pid == rift && $0.layer > 0 && $0.bounds.width > 400 }
         }
         record("overview.close", closed, "overview windows gone")
     }
