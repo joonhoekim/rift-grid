@@ -1,23 +1,131 @@
 //! Interface preferences. Previews are event-driven native views, never windows.
-use cgs::app::Application;
-use cgs::controls::{Button, NumberSlider, PathField};
-use cgs::drawing::VisualEffect;
-use cgs::input::KeyRecorder;
-use cgs::layout::{HStack, Spacer, VStack};
-use cgs::settings::{Section, SettingsPage, ValidationMessage};
-use cgs::style::Font;
-use cgs::tabs::TabSelector;
-use cgs::text::{Caption, Label};
-use cgs::view::{NativeControl, NativeView, WeakView};
-use cgs::{Insets, Ui};
+use cgs::ui::app::Application;
+use cgs::ui::controls::{Button, NumberSlider, PathField, SymbolPicker};
+use cgs::ui::drawing::VisualEffect;
+use cgs::ui::image::ImageView;
+use cgs::ui::input::KeyRecorder;
+use cgs::ui::layout::{HStack, Spacer, VStack};
+use cgs::ui::settings::{Section, SettingsPage, ValidationMessage};
+use cgs::ui::style::Font;
+use cgs::ui::tabs::TabSelector;
+use cgs::ui::text::{Caption, Label};
+use cgs::ui::view::{NativeControl, NativeView, WeakView};
+use cgs::ui::{Insets, Ui};
 use objc2_app_kit::*;
 use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
+use objc2_foundation::NSString;
 
 use super::interface_preview::StackPreview;
 use super::*;
 use crate::common::config::*;
 use crate::sys::hotkey::Hotkey;
-use crate::ui::menu_bar::MenuBarPreview;
+use crate::ui::menu_bar::{MenuBarPreview, text_indicator_image};
+
+fn workspace_symbols(f: &mut FormBuilder, preview: &HStack) -> Rc<PageHost> {
+    let ui = f.ui;
+    let host = Rc::new(PageHost::content_sized(&ui));
+    let selected = Rc::new(RefCell::new(String::new()));
+    let binding = Rc::new(Cell::new(false));
+    let style = Rc::new(Cell::new(TextIndicatorStyle::default()));
+    let icon = Rc::new(ImageView::new(&ui, &NSImage::new()));
+    let label = Rc::new(Label::new(&ui, "").font(&NSFont::menuBarFontOfSize(0.0)).truncating());
+    preview.add(icon.clone());
+    preview.add(label.clone());
+    let show = {
+        let (selected, binding, style) = (selected.clone(), binding.clone(), style.clone());
+        move |name: &str, value: &str| {
+            selected.replace(name.to_owned());
+            let image = text_indicator_image(name, Some(value), style.get());
+            let view = icon.ns_image_view();
+            view.setImage(image.as_deref());
+            view.setAccessibilityLabel(
+                image.is_some().then(|| NSString::from_str(name)).as_deref(),
+            );
+            view.setAccessibilityElement(image.is_some());
+            icon.set_hidden(image.is_none());
+            label.set_hidden(image.is_some() && !binding.get());
+            match (image.is_some(), binding.get()) {
+                (true, _) => label.set_text("resize"),
+                (false, true) => label.set_text(&format!("{name} · resize")),
+                (false, false) => label.set_text(name),
+            }
+        }
+    };
+    let model = f.model.clone();
+    let rows = RefCell::new(Vec::<(String, Rc<SymbolPicker>)>::new());
+    let state = |s: &ConfigSource| {
+        let mut names = Vec::new();
+        for name in (0..s.virtual_workspaces.default_workspace_count)
+            .map(|i| s.virtual_workspaces.workspace_name(i))
+            .chain(s.settings.ui.menu_bar.workspace_symbols.keys().cloned())
+        {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        (names, s.settings.ui.menu_bar.clone())
+    };
+    f.sync_when(&host, state, move |host, (names, settings)| {
+        let mut rows = rows.borrow_mut();
+        if !rows.iter().map(|(name, _)| name).eq(names) {
+            rows.clear();
+            let mut section = Section::new(&ui, "Workspace symbols");
+            for name in names {
+                let message = Rc::new(ValidationMessage::new(&ui));
+                let (error, model, target, preview) = (
+                    Rc::downgrade(&message),
+                    model.clone(),
+                    name.clone(),
+                    show.clone(),
+                );
+                let picker = Rc::new(SymbolPicker::new(&ui).reset_title("Use Name").on_change(
+                    move |value| {
+                        let key = target.clone();
+                        preview(&key, value.as_deref().unwrap_or_default());
+                        Model::submit(
+                            &model,
+                            Box::new(move |s| {
+                                let symbols = &mut s.settings.ui.menu_bar.workspace_symbols;
+                                match value {
+                                    Some(value) => {
+                                        symbols.insert(key, value);
+                                    }
+                                    None => {
+                                        symbols.remove(&key);
+                                    }
+                                }
+                                Ok(())
+                            }),
+                            error.clone(),
+                        );
+                    },
+                ));
+                section =
+                    section.row(SettingsRow::with_validation(&ui, name, picker.clone(), message));
+                rows.push((name.clone(), picker));
+            }
+            let hint =
+                "In Text style, choose a symbol for each workspace. Select Use Name to reset.";
+            host.set_page(section.footer(Caption::new(&ui, hint)));
+        }
+        let enabled = settings.enabled && settings.display_style == WorkspaceDisplayStyle::Text;
+        for (name, picker) in rows.iter() {
+            picker.set_enabled(enabled);
+            picker.set_value(settings.workspace_symbols.get(name).map(String::as_str));
+        }
+        let (indicator_style, mode_title) = settings.text_indicator("resize");
+        binding.set(!mode_title.is_empty());
+        style.set(indicator_style);
+        let active = names.iter().find(|n| **n == *selected.borrow()).or_else(|| names.first());
+        if let Some(name) = active {
+            show(
+                name,
+                settings.workspace_symbols.get(name).map_or("", String::as_str),
+            );
+        }
+    });
+    host
+}
 
 pub(super) fn menu_bar(ui: Ui, model: &Rc<Model>) -> Page {
     let mut f = FormBuilder::new(ui, model);
@@ -27,6 +135,8 @@ pub(super) fn menu_bar(ui: Ui, model: &Rc<Model>) -> Page {
     let width = indicator.ns_view().widthAnchor().constraintEqualToConstant(100.0);
     width.setActive(true);
     let disabled = Rc::new(Caption::single_line(&ui, "Rift indicator is hidden"));
+    let text = Rc::new(HStack::new(&ui).spacing(4.0));
+    let symbols = workspace_symbols(&mut f, &text);
     let bar = HStack::new(&ui)
         .spacing(10.0)
         .insets(Insets {
@@ -40,6 +150,7 @@ pub(super) fn menu_bar(ui: Ui, model: &Rc<Model>) -> Page {
         .push(Spacer::new(&ui))
         .push(disabled.clone())
         .push(indicator.clone())
+        .push(text.clone())
         .push(Label::new(&ui, "9:41").font(&NSFont::systemFontOfSize(12.0)));
     let bar = VisualEffect::new(&ui, NSVisualEffectMaterial::HeaderView, bar);
     bar.ns_visual_effect_view()
@@ -50,8 +161,18 @@ pub(super) fn menu_bar(ui: Ui, model: &Rc<Model>) -> Page {
         &indicator,
         |s| s.settings.ui.menu_bar.clone(),
         move |view, settings| {
-            view.update(settings);
-            width.setConstant(if settings.enabled { view.width() } else { 0.0 });
+            let is_text = settings.display_style == WorkspaceDisplayStyle::Text;
+            text.set_hidden(!settings.enabled || !is_text);
+            if is_text {
+                view.set_hidden(true);
+            } else {
+                view.update(settings);
+            }
+            width.setConstant(if settings.enabled && !is_text {
+                view.width()
+            } else {
+                0.0
+            });
             disabled_copy.set_hidden(settings.enabled);
         },
     );
@@ -73,7 +194,9 @@ pub(super) fn menu_bar(ui: Ui, model: &Rc<Model>) -> Page {
         |caption, (enabled, current_display_only, style)| {
             caption.set_text(if !enabled {
                 "Turn on the indicator to see workspace information in your menu bar."
-            } else if *current_display_only || *style == WorkspaceDisplayStyle::Text {
+            } else if *style == WorkspaceDisplayStyle::Text {
+                "Live preview · last workspace edited"
+            } else if *current_display_only {
                 "Live preview · current display · Development is active"
             } else {
                 "Live preview · two displays separated by a divider"
@@ -201,7 +324,29 @@ pub(super) fn menu_bar(ui: Ui, model: &Rc<Model>) -> Page {
         |s| &s.settings.ui.menu_bar,
         |s| &mut s.settings.ui.menu_bar,
     );
-    let appearance = Section::new(&ui, "Appearance").row(style).row(fullscreen);
+    let text_indicator_style = f.field(
+        "text_indicator_style",
+        |s| &s.settings.ui.menu_bar,
+        |s| &mut s.settings.ui.menu_bar,
+    );
+    f.enabled(&text_indicator_style, |s| {
+        let settings = &s.settings.ui.menu_bar;
+        settings.enabled && settings.display_style == WorkspaceDisplayStyle::Text
+    });
+    let binding_mode_style = f.field(
+        "binding_mode_style",
+        |s| &s.settings.ui.menu_bar,
+        |s| &mut s.settings.ui.menu_bar,
+    );
+    f.enabled(&binding_mode_style, |s| {
+        let m = &s.settings.ui.menu_bar;
+        m.enabled && m.show_binding_mode && m.display_style == WorkspaceDisplayStyle::Text
+    });
+    let appearance = Section::new(&ui, "Appearance")
+        .row(style)
+        .row(fullscreen)
+        .row(text_indicator_style)
+        .row(binding_mode_style);
     let message = Rc::new(ValidationMessage::new(&ui));
     let error = Rc::downgrade(&message);
     let weak_model = f.model.clone();
@@ -234,6 +379,7 @@ pub(super) fn menu_bar(ui: Ui, model: &Rc<Model>) -> Page {
             .section(grid)
             .section(workspaces)
             .section(appearance)
+            .section(symbols)
             .section(Section::new(&ui, "Custom images").row(row).footer(Caption::new(
                 &ui,
                 "Used in the menu that opens when you click the indicator. Does not change the menu bar preview.",

@@ -1,23 +1,23 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use cgs::app::Application;
-use cgs::collection::{Outline, OutlineItem, SettingsList, Table};
-use cgs::controls::{
+use cgs::ui::app::Application;
+use cgs::ui::collection::{Outline, OutlineItem, SettingsList, Table};
+use cgs::ui::controls::{
     AddRemoveControl, Button, InfoButton, LayoutPreview, NumberField, Popup, SegmentedControl,
-    Switch, ThumbnailPicker,
+    Switch, SymbolPicker, ThumbnailPicker,
 };
-use cgs::drawing::{Canvas, LayerHost, VisualEffect};
-use cgs::input::{KeyRecorder, Modifiers, SearchField, TextField};
-use cgs::layout::VStack;
-use cgs::menu::{Menu, MenuItem, StatusItem};
-use cgs::navigation::{HeaderControls, NavigationSplitView, Sidebar, SidebarItem};
-use cgs::settings::{Section, SettingsPage, SettingsRow, SettingsWindow, SwitchRow};
-use cgs::tabs::{TabBar, TabBarAction, TabBarEdge, TabBarItem};
-use cgs::text::Label;
-use cgs::view::{GlassEffectView, NativeView, PageHost};
-use cgs::window::{Popover, Sheet, ViewController, Window, WindowRef};
-use cgs::{CGPoint, CGRect, CGSize, MainThreadMarker, Ui, Weak};
+use cgs::ui::drawing::{Canvas, LayerHost, VisualEffect};
+use cgs::ui::input::{KeyRecorder, Modifiers, SearchField, TextField};
+use cgs::ui::layout::VStack;
+use cgs::ui::menu::{Menu, MenuItem, StatusItem};
+use cgs::ui::navigation::{HeaderControls, NavigationSplitView, Sidebar, SidebarItem};
+use cgs::ui::settings::{Section, SettingsPage, SettingsRow, SettingsWindow, SwitchRow};
+use cgs::ui::tabs::{TabBar, TabBarAction, TabBarEdge, TabBarItem};
+use cgs::ui::text::Label;
+use cgs::ui::view::{GlassEffectView, NativeView, PageHost};
+use cgs::ui::window::{Popover, Sheet, ViewController, Window, WindowRef};
+use cgs::ui::{CGPoint, CGRect, CGSize, MainThreadMarker, Ui, Weak};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_send};
@@ -136,18 +136,18 @@ fn numeric_fields_reject_invalid_commits(ui: &Ui) {
     stepper.setDoubleValue(1.0);
     action(&stepper);
     assert_eq!(number.get_value(), Some(10.0));
-    cgs::view::NativeControl::set_enabled(&number, false);
+    cgs::ui::view::NativeControl::set_enabled(&number, false);
     assert!(!stepper.isEnabled());
     let count = values.borrow().len();
     stepper.setDoubleValue(-1.0);
     action(&stepper);
     assert_eq!(values.borrow().len(), count, "disabled inputs cannot be stepped");
-    cgs::view::NativeControl::set_enabled(&number, true);
+    cgs::ui::view::NativeControl::set_enabled(&number, true);
     assert!(stepper.isEnabled());
-    let slider = Rc::new(cgs::controls::Slider::new(ui).range(1.0, 10.0));
+    let slider = Rc::new(cgs::ui::controls::Slider::new(ui).range(1.0, 10.0));
     let slider_field = Rc::new(NumberField::new(ui).value(10.0));
     slider_field.width(64.0);
-    let slider_row = cgs::controls::NumberSlider::new(ui, slider, slider_field.clone());
+    let slider_row = cgs::ui::controls::NumberSlider::new(ui, slider, slider_field.clone());
     let stepper = find::<objc2_app_kit::NSStepper>(slider_field.ns_view()).unwrap();
     assert!(stepper.isHidden(), "a slider replaces the numeric stepper");
     let host = Window::new(ui).content(slider_row);
@@ -1835,6 +1835,52 @@ fn row_visibility_hides_a_row_with_its_divider(ui: &Ui) {
     assert!(!grid.rowAtIndex(1).isHidden() && !grid.rowAtIndex(2).isHidden());
 }
 
+fn symbol_picker_submits_only_a_matching_search(ui: &Ui) {
+    use objc2_app_kit::{NSApplication, NSSearchField};
+
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let received = changes.clone();
+    let picker = Rc::new(SymbolPicker::new(ui).on_change(move |name| {
+        received.borrow_mut().push(name);
+    }));
+    for name in ["chevron.left.forwardslash.chevron.right", "chineseyuanrenminbisign"] {
+        picker.set_value(Some(name));
+        let button = picker.ns_button();
+        assert!(button.intrinsicContentSize().width <= 140.0);
+        assert!(button.title().to_string().contains('…'));
+        assert_eq!(button.toolTip().unwrap().to_string(), name);
+        assert_eq!(button.accessibilityValueDescription().unwrap().to_string(), name);
+    }
+    picker.set_value(Some("book"));
+    assert_eq!(picker.ns_button().title().to_string(), "book");
+    let window = Window::new(ui).content(picker.clone());
+    window.show();
+    action(picker.ns_button());
+    let field = NSApplication::sharedApplication(ui.mtm())
+        .windows()
+        .iter()
+        .filter(|w| w.isVisible())
+        .filter_map(|w| w.contentView())
+        .find_map(|view| find::<NSSearchField>(&view))
+        .expect("symbol search");
+    assert!(field.sendsWholeSearchString());
+    for query in ["cgs.no.such.symbol", "", "HAMMER fill"] {
+        field.setStringValue(&NSString::from_str(query));
+        let note = unsafe {
+            NSNotification::notificationWithName_object(
+                &NSString::from_str("NSControlTextDidChangeNotification"),
+                Some(&*field),
+            )
+        };
+        field.delegate().unwrap().controlTextDidChange(&note);
+        assert!(changes.borrow().is_empty());
+        action(&field);
+    }
+    assert_eq!(*changes.borrow(), [Some("hammer.fill".to_string())]);
+    assert_eq!(picker.ns_button().title().to_string(), "hammer.fill");
+    window.close();
+}
+
 fn symbol_segments_name_each_choice(ui: &Ui) {
     let control = SegmentedControl::symbols(ui, &[
         ("rectangle.lefthalf.inset.filled", "Left"),
@@ -1853,6 +1899,150 @@ fn symbol_segments_name_each_choice(ui: &Ui) {
         Switch::new(ui).compact().ns_switch().controlSize(),
         objc2_app_kit::NSControlSize::Mini
     );
+}
+
+fn preview_reordering_preserves_window_identity(ui: &Ui) {
+    use cgs::ui::controls::{PreviewAnimation, PreviewWindow};
+    let preview = LayoutPreview::new(ui, CGSize::new(64.0, 40.0));
+    let pane = |id| PreviewWindow::new(id, CGRect::new(CGPoint::ZERO, CGSize::new(30.0, 20.0)));
+    let apply = |layout: &[PreviewWindow]| {
+        preview.set_windows(layout, PreviewAnimation::Immediate);
+        preview.ns_view().subviews()
+    };
+    let original = apply(&[pane(0), pane(1)]);
+    let reordered = [pane(1), pane(2), pane(0)];
+    for views in [apply(&reordered), apply(&reordered)] {
+        assert_eq!(views.len(), 3);
+        assert_eq!(views.objectAtIndex(0), original.objectAtIndex(1));
+        assert_eq!(views.objectAtIndex(2), original.objectAtIndex(0));
+    }
+    let restored = apply(&[pane(0), pane(1)]);
+    assert_eq!(restored, original);
+}
+
+fn header_and_list_hover_are_local(ui: &Ui) {
+    let event = event(0, "", Modifiers::empty());
+    let add = Button::new(ui, "Add").symbol("plus");
+    let more = Popup::actions(ui, "More", Menu::new(ui));
+    let buttons = [add.ns_view().retain(), more.ns_view().retain()];
+    let header = cgs::ui::settings::ShortcutPresentation::toolbar(ui, add, more);
+    let window = Window::new(ui);
+    let toolbar = cgs::ui::navigation::Toolbar::navigation(ui, "cgs.test.hover");
+    toolbar.attach(window.ns_window());
+    toolbar.set_page_controls(ui, Some(&header));
+    for button in buttons {
+        let fill = button.subviews().iter().find(|view| {
+            view.layer().is_some_and(|layer| layer.cornerRadius() == 18.0)
+        }).expect("round toolbar highlight");
+        let layer = fill.layer().unwrap();
+        let frame = button.frame();
+        fill.mouseEntered(&event);
+        assert!(layer.opacity() > 0.0);
+        assert!(fill.hitTest(CGPoint::new(12.0, 12.0)).is_none());
+        fill.mouseExited(&event);
+        assert_eq!(layer.opacity(), 0.0);
+        assert_eq!(button.frame(), frame);
+    }
+    window.close();
+
+    let list = Rc::new(SettingsList::new(ui, String::clone, |_| "Workspace 1".into())
+        .on_open(|_| panic!("hover must not open the row")));
+    list.set_rows(vec!["App".to_owned()]);
+    let page = SettingsPage::new(ui, "").section(list.clone());
+    let window = SettingsWindow::with_size(ui, "List", CGSize::new(500.0, 300.0)).content(page);
+    assert!(window.ns_window().isOpaque());
+    let content = window.ns_window().contentView().unwrap();
+    content.layoutSubtreeIfNeeded();
+    let table = list.ns_table_view();
+    let cell = table.viewAtColumn_row_makeIfNecessary(0, 0, true).unwrap();
+    let fill = cell.subviews().firstObject().unwrap();
+    assert_eq!(fill.frame(), cell.bounds(), "hover spans the full row");
+    let arrow = find::<objc2_app_kit::NSButton>(&cell).unwrap();
+    let idle = arrow.contentTintColor().unwrap();
+    cell.mouseEntered(&event);
+    assert!(fill.layer().unwrap().opacity() > 0.0);
+    assert_eq!(arrow.contentTintColor().unwrap(), objc2_app_kit::NSColor::controlAccentColor());
+    assert_eq!(table.selectedRow(), -1);
+    cell.mouseExited(&event);
+    assert_eq!(fill.layer().unwrap().opacity(), 0.0);
+    assert_eq!(arrow.contentTintColor().unwrap(), idle);
+    window.close();
+}
+
+fn settings_hover_keeps_selection_and_hit_targets(ui: &Ui) {
+    use cgs::ui::settings::{SettingsBadge, SettingsDestination, SettingsNavigation};
+    let choices = ["General", "Layouts"].map(|title| SettingsDestination {
+        id: title,
+        title,
+        symbol: "gearshape",
+        badge: SettingsBadge::Gray,
+        starts_group: false,
+    });
+    let sidebar = Rc::new(SettingsNavigation::new(ui, choices.into(), |_| {}));
+    let window = Window::new(ui).size(CGSize::new(215.0, 200.0)).content(sidebar.clone());
+    window.ns_window().contentView().unwrap().layoutSubtreeIfNeeded();
+    let table = sidebar.ns_table_view();
+    let row = table.viewAtColumn_row_makeIfNecessary(0, 0, true).unwrap();
+    let cell = row.subviews().firstObject().unwrap();
+    let fill = cell.subviews().firstObject().unwrap();
+    let layer = fill.layer().unwrap();
+    let event = event(0, "", Modifiers::empty());
+    sidebar.set_selected(&"Layouts");
+    fill.mouseEntered(&event);
+    assert!(layer.opacity() > 0.0 && layer.opacity() < 1.0);
+    assert_eq!(table.selectedRow(), 1);
+    assert!(fill.hitTest(CGPoint::new(30.0, 12.0)).is_none());
+    sidebar.set_selected(&"General");
+    unsafe { table.deselectAll(None) };
+    assert_eq!(table.selectedRow(), 0, "blank space must keep the active destination");
+    fill.mouseExited(&event);
+    assert_eq!(layer.opacity(), 1.0);
+    sidebar.set_selected(&"Layouts");
+    assert_eq!(layer.opacity(), 0.0);
+    fill.mouseEntered(&event);
+    sidebar.set_hidden(true);
+    assert_eq!(layer.opacity(), 0.0);
+    window.close();
+}
+
+fn settings_motion_preserves_immediate_state(ui: &Ui) {
+    let host = Rc::new(PageHost::new(ui));
+    let preview = Rc::new(LayoutPreview::selectable(ui, CGSize::new(64.0, 40.0)));
+    let first = Rc::new(SettingsPage::new(ui, "").section(preview.clone()));
+    let second = Rc::new(SettingsPage::new(ui, "Second"));
+    let window = Window::new(ui).content(host.clone());
+    host.set_cached_page(first.clone());
+    let layer = preview.ns_view().layer().unwrap();
+    let ring = unsafe { layer.sublayers() }.unwrap().objectAtIndex(0);
+    let fading = |layer: &objc2_quartz_core::CALayer| unsafe {
+        layer.animationForKey(&NSString::from_str("cgs.fade")).is_some()
+    };
+    preview.set_selected(true);
+    assert_eq!(ring.opacity(), 1.0);
+    assert!(!fading(&ring), "hidden windows apply changes immediately");
+    window.ns_window().orderFrontRegardless();
+    let animated = !objc2_app_kit::NSWorkspace::sharedWorkspace()
+        .accessibilityDisplayShouldReduceMotion();
+    let surface = host.ns_view().layer().unwrap();
+    assert!(!fading(&surface), "the first page should never fade");
+    preview.set_selected(false);
+    assert_eq!(ring.opacity(), 0.0);
+    let event = event(0, "", Modifiers::empty());
+    preview.ns_view().mouseEntered(&event);
+    assert!(ring.opacity() > 0.0 && ring.opacity() < 1.0);
+    preview.set_selected(true);
+    preview.ns_view().mouseExited(&event);
+    assert_eq!(ring.opacity(), 1.0, "selection survives pointer exit");
+    host.set_cached_page(second.clone());
+    assert_eq!(fading(&surface), animated);
+    assert!(first.ns_view().isHidden());
+    assert_eq!(surface.opacity(), 1.0);
+    preview.set_selected(false);
+    assert!(!fading(&ring), "parked pages skip motion");
+    host.set_cached_page(first.clone());
+    assert!(second.ns_view().isHidden());
+    assert!(!first.ns_view().isHidden());
+    window.close();
 }
 
 fn thumbnail_pickers_are_one_radio_group(ui: &Ui) {
@@ -2219,7 +2409,12 @@ fn main() {
         sectioned_popups_report_choices_not_separators(&ui);
         popup_callback_can_rebuild_sections(&ui);
         row_visibility_hides_a_row_with_its_divider(&ui);
+        symbol_picker_submits_only_a_matching_search(&ui);
         symbol_segments_name_each_choice(&ui);
+        preview_reordering_preserves_window_identity(&ui);
+        header_and_list_hover_are_local(&ui);
+        settings_hover_keeps_selection_and_hit_targets(&ui);
+        settings_motion_preserves_immediate_state(&ui);
         thumbnail_pickers_are_one_radio_group(&ui);
         numeric_fields_reject_invalid_commits(&ui);
         tables_materialize_only_the_viewport(&ui, false);

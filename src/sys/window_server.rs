@@ -28,7 +28,6 @@ use crate::common::collections::{HashMap, HashSet};
 use crate::sys::app::pid_t;
 use crate::sys::axuielement::{AXUIElement, Error as AxError};
 use crate::sys::cg_ok;
-#[cfg(not(test))]
 use crate::sys::geometry::CGRectExt;
 use crate::sys::mach::mach_get_window_sub_level;
 use crate::sys::process::ProcessSerialNumber;
@@ -144,6 +143,11 @@ impl WindowIterator {
         }
         let cf_numbers = cf_array_from_ids(ids);
         Self::new_from_cfarray(CFRetained::as_ptr(&cf_numbers).as_ptr(), 0)
+    }
+
+    fn single(id: WindowServerId) -> Option<Self> {
+        let query = Self::new(&[id])?;
+        (query.count() == 1 && query.advance().is_some()).then_some(query)
     }
 
     /// `flags` controls optional result decoding; bit 0 requests window titles.
@@ -438,12 +442,7 @@ pub fn mission_control_dock_overlay_visible() -> bool {
 }
 
 /// Read tags without treating a failed query as an empty mask.
-pub fn window_tags(id: WindowServerId) -> Option<u64> {
-    let query = WindowIterator::new(&[id])?;
-    (query.count() == 1)
-        .then(|| query.advance().map(|window| window.tags()))
-        .flatten()
-}
+pub fn window_tags(id: WindowServerId) -> Option<u64> { Some(WindowIterator::single(id)?.tags()) }
 
 /// In tests, only what a test set (see `window_spaces`).
 #[cfg(test)]
@@ -651,10 +650,7 @@ pub(crate) fn window_snapshot(
     }
     #[cfg(not(test))]
     {
-        let query = WindowIterator::new(&[id])?;
-        if query.count() != 1 || query.advance().is_none() {
-            return None;
-        }
+        let query = WindowIterator::single(id)?;
         let info = window_info_from_query(&query);
         let attributes = info.map_or_else(
             || WindowServerAttributes::from_query(&query),
@@ -672,31 +668,85 @@ fn get_string(dict: &CFDictionary<CFString, CFType>, key: &'static CFString) -> 
     Some(dict.get(key)?.downcast::<CFString>().ok()?.to_string())
 }
 
+fn is_desktop_background_on(screen_frame: CGRect, layer: i32, frame: CGRect) -> bool {
+    layer < 0 && screen_frame.contains(frame.mid())
+}
+
+// GetProcessForPID can return procNotFound for a still-running Finder.
+// Resolve the PSN before sending any focus events so we never replay a partial request.
+fn desktop_psn(
+    lookup: Result<ProcessSerialNumber, CGError>,
+    registered: impl FnOnce() -> Option<ProcessSerialNumber>,
+) -> Option<ProcessSerialNumber> {
+    match lookup {
+        Ok(psn) => Some(psn),
+        Err(CGError(-600)) => registered(),
+        Err(_) => None,
+    }
+}
+
+/// Focus the desktop background of `screen`.
+///
+/// `SLSManagedDisplaysCopyRoleWindows` can misattribute or omit per-display desktop
+/// windows across multiple displays, so query all displays and match by frame,
+/// falling back to Finder's on-screen desktop icon window on `screen`.
+pub fn focus_desktop_window(screen: &ScreenInfo, all_screens: &[ScreenInfo]) -> bool {
+    focus_desktop(screen, all_screens, |_| None)
+}
+
 #[cfg(not(test))]
-pub fn focus_desktop_window(screen: &ScreenInfo) -> bool {
-    let Some(display_uuid) = screen.display_uuid_opt() else {
-        return false;
+pub(crate) fn focus_desktop(
+    screen: &ScreenInfo,
+    all_screens: &[ScreenInfo],
+    registered_psn: impl Fn(pid_t) -> Option<ProcessSerialNumber>,
+) -> bool {
+    let focus = |id: i64| {
+        let id = WindowServerId::new(u32::try_from(id).ok()?);
+        let window = WindowIterator::single(id)?;
+        if !is_desktop_background_on(screen.frame, window.level(), window.bounds()) {
+            return None;
+        }
+        let pid = window.pid();
+        let psn = desktop_psn(ProcessSerialNumber::for_pid(pid), || registered_psn(pid))?;
+        make_key_window_with_psn(psn, id, || true).ok()
     };
-    let uuid = CFString::from_str(display_uuid);
-    let displays = CFArray::from_objects(&[&*uuid]);
-    let Some(windows) = NonNull::new(unsafe {
-        SLSManagedDisplaysCopyRoleWindows(*G_CONNECTION, CFRetained::as_ptr(&displays).as_ptr(), 1)
-    }) else {
-        return false;
+
+    let focus_role_window = || {
+        screen.display_uuid_opt()?;
+        let uuids: Vec<_> = all_screens
+            .iter()
+            .filter_map(ScreenInfo::display_uuid_opt)
+            .map(CFString::from_str)
+            .collect();
+        if uuids.is_empty() {
+            return None;
+        }
+        let displays = CFArray::from_retained_objects(&uuids);
+        let windows = unsafe {
+            SLSManagedDisplaysCopyRoleWindows(
+                *G_CONNECTION,
+                CFRetained::as_ptr(&displays).as_ptr(),
+                1,
+            )
+        };
+        let windows = unsafe { CFRetained::from_raw(NonNull::new(windows)?) };
+        windows.iter().filter_map(|n| n.as_i64()).find_map(focus)
     };
-    let windows = unsafe { CFRetained::from_raw(windows) };
-    windows.iter().any(|number| {
-        let Some(id) = number.as_i64().and_then(|id| u32::try_from(id).ok()) else {
-            return false;
-        };
-        let wsid = WindowServerId::new(id);
-        let Some(info) = get_window(wsid) else {
-            return false;
-        };
-        info.layer < 0
-            && screen.frame.contains(info.frame.mid())
-            && make_key_window(info.pid, wsid).is_ok()
-    })
+    if focus_role_window().is_some() {
+        return true;
+    }
+    let desktop_layer = i64::from(objc2_core_graphics::CGWindowLevelForKey(
+        objc2_core_graphics::CGWindowLevelKey::DesktopIconWindowLevelKey,
+    ));
+    get_windows_raw::<CFDictionary<CFString, CFType>>(
+        CGWindowListOption::OptionOnScreenOnly,
+        kCGNullWindowID,
+    )
+    .iter()
+    .filter(|entry| get_num(entry, unsafe { kCGWindowLayer }) == Some(desktop_layer))
+    .filter_map(|entry| get_num(&entry, unsafe { objc2_core_graphics::kCGWindowNumber }))
+    .find_map(focus)
+    .is_some()
 }
 
 #[cfg(test)]
@@ -706,7 +756,11 @@ thread_local! {
 }
 
 #[cfg(test)]
-pub fn focus_desktop_window(screen: &ScreenInfo) -> bool {
+pub(crate) fn focus_desktop(
+    screen: &ScreenInfo,
+    _all_screens: &[ScreenInfo],
+    _registered_psn: impl Fn(pid_t) -> Option<ProcessSerialNumber>,
+) -> bool {
     let Some(display_uuid) = screen.display_uuid_opt() else {
         return false;
     };
@@ -889,7 +943,12 @@ pub fn window_level(wid: u32) -> Option<NSWindowLevel> {
     Some(query.advance()?.level() as NSWindowLevel)
 }
 
-pub fn window_sub_level(wid: u32) -> c_int { unsafe { mach_get_window_sub_level(wid) } }
+pub fn window_sub_level(wid: u32) -> c_int {
+    // Stackline and the reactor share the Mach client's mutable port and error flags.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    unsafe { mach_get_window_sub_level(wid) }
+}
 
 /// Returns the typed Skylight tags exposed by a window-query iterator.
 fn iterator_window_tags(iterator: *mut CFType) -> SLSWindowTags {
@@ -1167,6 +1226,14 @@ pub(crate) fn make_key_window_while(
     wsid: WindowServerId,
     authorized: impl Fn() -> bool,
 ) -> Result<(), CGError> {
+    make_key_window_with_psn(ProcessSerialNumber::for_pid(pid)?, wsid, authorized)
+}
+
+fn make_key_window_with_psn(
+    psn: ProcessSerialNumber,
+    wsid: WindowServerId,
+    authorized: impl Fn() -> bool,
+) -> Result<(), CGError> {
     #[allow(non_upper_case_globals)]
     const kCPSUserGenerated: u32 = 0x200;
 
@@ -1179,8 +1246,6 @@ pub(crate) fn make_key_window_while(
 
     let mut event2 = event1;
     event2[0x08] = 0x02;
-
-    let psn = ProcessSerialNumber::for_pid(pid)?;
 
     unsafe {
         if authorized() {
@@ -1219,7 +1284,28 @@ pub unsafe fn switch_space(direction: crate::layout_engine::Direction) {
 
 #[cfg(test)]
 mod tests {
-    use super::{SLSWindowTags, WindowServerId, key_window_in_z_order};
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+
+    use super::{SLSWindowTags, WindowServerId, is_desktop_background_on, key_window_in_z_order};
+
+    #[test]
+    fn desktop_psn_only_uses_registration_for_proc_not_found() {
+        use super::{CGError, desktop_psn};
+        assert!(desktop_psn(Ok(Default::default()), || panic!("live lookup succeeded")).is_some());
+        assert!(desktop_psn(Err(CGError(-600)), || Some(Default::default())).is_some());
+        assert!(desktop_psn(Err(CGError(-600)), || None).is_none());
+        assert!(desktop_psn(Err(CGError(-50)), || panic!("unrelated error")).is_none());
+    }
+
+    #[test]
+    fn desktop_background_is_chosen_by_where_it_is_drawn() {
+        let laptop = CGRect::new(CGPoint::new(-1728., 34.), CGSize::new(1728., 1083.));
+        let external = CGRect::new(CGPoint::new(0., 31.), CGSize::new(1920., 1049.));
+        let laptop_desktop = CGRect::new(CGPoint::new(-1728., 0.), CGSize::new(1728., 1117.));
+        assert!(is_desktop_background_on(laptop, -2147483603, laptop_desktop));
+        assert!(!is_desktop_background_on(external, -2147483603, laptop_desktop));
+        assert!(!is_desktop_background_on(laptop, 0, laptop_desktop));
+    }
 
     #[test]
     fn native_transient_tags_match_observed_appkit_windows() {

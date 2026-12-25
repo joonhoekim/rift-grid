@@ -1,5 +1,5 @@
 //! Searchable settings destinations, without constructing hidden page trees.
-use cgs::settings::SettingsSearchRow;
+use cgs::ui::settings::SettingsSearchRow;
 
 use super::Category::*;
 use super::{CATEGORIES, Category};
@@ -180,7 +180,7 @@ const MANUAL: &[(Category, Option<LayoutMode>, &str, &str, &str)] = &[
         None,
         "Rules",
         "App rules",
-        "application bundle identifier manage ignore floating window title match workspace assign desktop",
+        "application bundle identifier manage ignore floating tiled resizable percentage size focus follows mouse hover disable window title match workspace assign desktop",
     ),
     (
         Keyboard,
@@ -400,6 +400,16 @@ fn catalog() -> &'static [Entry] {
         );
         append::<DragDropSettings>(&mut out, "", Mouse, None, "Mouse & Trackpad › Drag & Drop");
         append::<MenuBarSettings>(&mut out, "", MenuBar, None, "Menu Bar");
+        out.push(Draft {
+            title: "Workspace symbols",
+            location: "Menu Bar › Appearance".into(),
+            page: MenuBar,
+            layout: None,
+            key: "workspace_symbols",
+            identifier: None,
+            help: "Show an SF Symbol for a workspace in Text style.",
+            aliases: "icons".into(),
+        });
         append::<MissionControlSettings>(&mut out, "", Overview, None, "Overview");
         append::<GridSettings>(&mut out, "", Grid, None, "Grid");
         append::<GridSettings>(&mut out, "cells", Cells, None, "Cells › Accessibility");

@@ -1,7 +1,7 @@
 use std::collections::HashSet as StdHashSet;
 use std::time::Duration;
 
-use cgs::compositor::{CoverPainter, OpaqueCover};
+use cgs::screencapture::cover::{CoverPainter, OpaqueCover};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::kCGUtilityWindowLevel;
 
@@ -88,6 +88,25 @@ impl ParkingOccluders {
 
     pub(super) fn physical_bounds(&self, screen: &ScreenInfo) -> CGRect {
         self.physical.get(&screen.id).copied().unwrap_or(screen.frame)
+    }
+
+    pub(super) fn known_physical_bounds(&self, id: ScreenId) -> Option<CGRect> {
+        self.physical.get(&id).copied()
+    }
+
+    pub(super) fn is_parked(
+        &self,
+        screen: &ScreenInfo,
+        space: SpaceId,
+        id: WindowId,
+        frame: CGRect,
+    ) -> bool {
+        self.displays
+            .get(&(screen.id, space))
+            .and_then(|display| display.windows.get(&id))
+            .is_some_and(|window| {
+                at_edge(window.location.corner, frame, self.physical_bounds(screen))
+            })
     }
 
     pub(super) fn refresh_backgrounds(&self, windows: &WindowStore) {

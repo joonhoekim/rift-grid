@@ -4,11 +4,11 @@
 
 use std::process::Command;
 
-use cgs::controls::Button;
-use cgs::layout::{HStack, Spacer, VStack};
-use cgs::settings::{Section, SettingsPage, SettingsRow, ValidationMessage};
-use cgs::text::{Caption, Label};
-use cgs::window::Alert;
+use cgs::ui::controls::Button;
+use cgs::ui::layout::{HStack, Spacer, VStack};
+use cgs::ui::settings::{Section, SettingsPage, SettingsRow, ValidationMessage};
+use cgs::ui::text::{Caption, Label};
+use cgs::ui::window::Alert;
 use objc2_app_kit::{NSAlertFirstButtonReturn, NSLayoutAttribute};
 
 use super::*;

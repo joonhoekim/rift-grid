@@ -1,18 +1,18 @@
-use cgs::app::Application;
-use cgs::collection::SettingsList;
-use cgs::controls::{
+use cgs::ui::app::Application;
+use cgs::ui::collection::SettingsList;
+use cgs::ui::controls::{
     Button, ChipEdit, LayoutPreview, NumberField, Popup, PreviewAnimation, PreviewWindow,
     ValueChips,
 };
-use cgs::image::{ImageView, Symbol};
-use cgs::input::{KeyRecorder, ModifierRecorder, Modifiers};
-use cgs::layout::{Disclosure, GroupBox, HStack, Spacer, VStack};
-use cgs::settings::{Section, SettingsPage, SettingsRow, ValidationMessage};
-use cgs::style::Font;
-use cgs::tabs::TabSelector;
-use cgs::text::{Caption, Label, SubsectionTitle};
-use cgs::view::{Metrics, NativeControl, NativeView, WeakView};
-use cgs::{CGPoint, CGRect, CGSize, Insets, Ui};
+use cgs::ui::image::{ImageView, Symbol};
+use cgs::ui::input::{KeyRecorder, ModifierRecorder, Modifiers};
+use cgs::ui::layout::{Disclosure, GroupBox, HStack, Spacer, VStack};
+use cgs::ui::settings::{Section, SettingsPage, SettingsRow, ValidationMessage};
+use cgs::ui::style::Font;
+use cgs::ui::tabs::TabSelector;
+use cgs::ui::text::{Caption, Label, SubsectionTitle};
+use cgs::ui::view::{Metrics, NativeControl, NativeView, WeakView};
+use cgs::ui::{CGPoint, CGRect, CGSize, Insets, Ui};
 use objc2_app_kit::NSAccessibility;
 
 use super::*;
@@ -150,25 +150,28 @@ fn about_identity(ui: &Ui) -> VStack {
             &objc2_app_kit::NSFont::systemFontOfSize_weight(28.0, unsafe {
                 objc2_app_kit::NSFontWeightSemibold
             }),
-            &cgs::style::Color::label(),
+            &cgs::ui::style::Color::label(),
         ))
         .push(centered(
             &format!("Version {}", env!("CARGO_PKG_VERSION")),
             &Font::caption(),
-            &cgs::style::Color::secondary_label(),
+            &cgs::ui::style::Color::secondary_label(),
         ))
         .keep(preview)
 }
 
 fn about_updates(ui: &Ui, env: &Rc<Env>) -> Section {
-    let status =
-        Rc::new(Label::new(ui, "Not checked yet").wrapping().color(&cgs::style::Color::label()));
+    let status = Rc::new(
+        Label::new(ui, "Not checked yet")
+            .wrapping()
+            .color(&cgs::ui::style::Color::label()),
+    );
     status.accessibility_label("Update status");
     let icon = Rc::new(ImageView::symbol(ui, "arrow.triangle.2.circlepath").unwrap());
     icon.width(16.0);
     icon.height(16.0);
     icon.ns_image_view()
-        .setContentTintColor(Some(&cgs::style::Color::secondary_label()));
+        .setContentTintColor(Some(&cgs::ui::style::Color::secondary_label()));
     icon.ns_view().setAccessibilityElement(false);
     let check = Button::new(ui, "Check for Updates…");
     check.accessibility_label("Check for Updates…");
@@ -180,13 +183,13 @@ fn about_updates(ui: &Ui, env: &Rc<Env>) -> Section {
         let Some(env) = weak_env.upgrade() else { return };
         if let Some(status) = weak_status.upgrade() {
             status.set_text("Checking for updates…");
-            status.ns_text_field().setTextColor(Some(&cgs::style::Color::label()));
+            status.ns_text_field().setTextColor(Some(&cgs::ui::style::Color::label()));
         }
         if let Some(icon) = weak_icon.upgrade() {
             icon.ns_image_view()
                 .setImage(Symbol::named("arrow.triangle.2.circlepath").as_deref());
             icon.ns_image_view()
-                .setContentTintColor(Some(&cgs::style::Color::secondary_label()));
+                .setContentTintColor(Some(&cgs::ui::style::Color::secondary_label()));
         }
         weak_button.set_enabled(false);
         let (status, icon, button) = (weak_status.clone(), weak_icon.clone(), weak_button.clone());
@@ -197,12 +200,12 @@ fn about_updates(ui: &Ui, env: &Rc<Env>) -> Section {
                     Ok(updates::Release::Current) => (
                         "Rift is up to date.".to_owned(),
                         "checkmark.circle",
-                        cgs::style::Color::secondary_label(),
+                        cgs::ui::style::Color::secondary_label(),
                     ),
                     Ok(updates::Release::Available(version)) => (
                         format!("Version {version} is available."),
                         "arrow.down.circle",
-                        cgs::style::Color::control_accent(),
+                        cgs::ui::style::Color::control_accent(),
                     ),
                     Err(error) => (
                         error,
@@ -234,11 +237,7 @@ fn about_updates(ui: &Ui, env: &Rc<Env>) -> Section {
 
 fn about_resources(ui: &Ui) -> Section {
     const RESOURCES: [(&str, &str, &str); 4] = [
-        (
-            "Documentation",
-            "book",
-            "https://acsandmann.github.io/rift-docs/",
-        ),
+        ("Documentation", "book", "https://rift.software/"),
         (
             "Release Notes",
             "clock.arrow.circlepath",
@@ -281,7 +280,7 @@ fn about(ui: Ui, env: &Rc<Env>) -> SettingsPage {
     let caption = |text: &str| {
         Label::new(&ui, text)
             .font(&Font::caption())
-            .color(&cgs::style::Color::secondary_label())
+            .color(&cgs::ui::style::Color::secondary_label())
     };
     let heart = ImageView::symbol(&ui, "heart.fill").unwrap();
     heart.width(11.0);
@@ -464,7 +463,7 @@ pub(super) fn layout_spacing(ui: Ui, model: &Rc<Model>) -> Page {
     let mut f = FormBuilder::new(ui, model);
     // Built first, so the sliders preview their drags in it.
     let preview = gap_preview(ui, &mut f, None, PREVIEW);
-    let alignment = cgs::settings::FormAlignment::new(180.0);
+    let alignment = cgs::ui::settings::FormAlignment::new(180.0);
     let mut simple = Section::form(&ui, "").aligned(&alignment);
     let mut detailed = Section::form(&ui, "").aligned(&alignment);
     for (outer, title, names) in [
@@ -506,7 +505,7 @@ pub(super) fn layout_spacing(ui: Ui, model: &Rc<Model>) -> Page {
         let control = messages.into_iter().fold(
             VStack::new(&ui)
                 .spacing(2.0)
-                .push(cgs::controls::number_field_group(&ui, "pt", fields)),
+                .push(cgs::ui::controls::number_field_group(&ui, "pt", fields)),
             |stack, message| stack.push(message),
         );
         detailed = detailed.row(SettingsRow::new(&ui, title, control).label_baseline(&first));
@@ -580,7 +579,7 @@ const AUTOMATIC: Following = ("Automatic", "Automatic", |value| {
 pub(super) fn layout_options(ui: Ui, model: &Rc<Model>, mode: LayoutMode) -> Page {
     let mut f = FormBuilder::new(ui, model);
     f.tooltips = true;
-    let alignment = cgs::settings::FormAlignment::new(180.0);
+    let alignment = cgs::ui::settings::FormAlignment::new(180.0);
     let subsection = |title: &str| {
         let title = SubsectionTitle::new(&ui, title);
         title
@@ -632,7 +631,11 @@ pub(super) fn layout_options(ui: Ui, model: &Rc<Model>, mode: LayoutMode) -> Pag
         LayoutMode::Stack => f
             .fields(
                 options(),
-                &["stack_offset", "default_orientation"],
+                &[
+                    "stack_offset",
+                    "default_orientation",
+                    "prevent_focus_escape",
+                ],
                 |s| &s.settings.layout.stack,
                 |s| &mut s.settings.layout.stack,
             )

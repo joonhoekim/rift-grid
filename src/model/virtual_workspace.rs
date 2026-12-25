@@ -18,7 +18,7 @@ mod grid;
 pub(crate) use grid::{grid_dir, swap_grid_index};
 
 use crate::layout_engine::workspaces::WorkspaceLayoutState;
-use crate::layout_engine::{Direction, LayoutId, LayoutSystem};
+use crate::layout_engine::{Direction, LayoutId};
 use crate::model::WindowStore;
 use crate::model::app_rules::{AppRuleDecision, AppRuleEffects, AppRuleRejection, AppRuleResult};
 use crate::sys::screen::SpaceId;
@@ -278,9 +278,7 @@ impl VirtualWorkspace {
     ) -> LayoutId {
         self.layout_mode = mode;
         self.layout_system = Self::create_layout_system(mode, settings);
-        let layout = self.layout_system.create_layout();
-        self.layout_state.replace(layout);
-        layout
+        self.layout_state.replace(&mut self.layout_system)
     }
 
     pub fn layout_mode(&self) -> LayoutMode { self.layout_mode }
@@ -345,10 +343,16 @@ impl VirtualWorkspace {
     /// A restore replaces layout contents, not the workspace's identity: name, native owner and
     /// home are current-session state that an old snapshot must not overwrite.
     pub(crate) fn restore_contents(&mut self, saved: Self) {
+        let size = self.layout_state.active_size();
         self.last_focused = saved.last_focused;
         self.layout_system = saved.layout_system;
         self.layout_mode = saved.layout_mode;
         self.layout_state = saved.layout_state;
+        if self.layout_mode == LayoutMode::Bsp
+            && let Some(saved_size) = self.layout_state.active_size()
+        {
+            self.ensure_layout_for_size(size.unwrap_or(saved_size));
+        }
     }
 
     pub fn set_last_focused(&mut self, window_id: Option<WindowId>) {
@@ -425,6 +429,9 @@ pub struct WorkspaceStore {
     /// Last accepted physical topology also scopes configuration during restore.
     #[serde(default)]
     single_display: bool,
+    /// Desktops that held the shared catalog when its displays merged into one.
+    #[serde(skip)]
+    shared_catalog_desktops: HashSet<SpaceId>,
     #[serde(deserialize_with = "deserialize_activations")]
     pub active_workspace_per_space: HashMap<SpaceId, SpaceActivation>,
     #[serde(skip)]
@@ -811,6 +818,7 @@ impl WorkspaceStore {
             workspaces: SlotMap::default(),
             order: Vec::new(),
             single_display: false,
+            shared_catalog_desktops: HashSet::default(),
             active_workspace_per_space: HashMap::default(),
             settings: config.clone(),
             grid_current: HashMap::default(),
@@ -1013,10 +1021,21 @@ impl WorkspaceStore {
     pub(crate) fn update_display_count(&mut self, display_count: usize) {
         let was_single = self.single_display;
         self.single_display = display_count == 1;
+        if !self.single_display {
+            self.shared_catalog_desktops.clear();
+        } else if !was_single && self.settings.mode == WorkspaceMode::Global {
+            self.shared_catalog_desktops =
+                self.workspaces.values().map(|workspace| workspace.space).collect();
+        }
         if was_single && self.effective_mode() == WorkspaceMode::Global {
             // Independent native desktops may have used the same names.
             self.normalize_names(true);
         }
+    }
+
+    /// Losing such a desktop is a display departure, not a local desktop closing.
+    pub(crate) fn holds_shared_catalog(&self, space: SpaceId) -> bool {
+        self.shared_catalog_desktops.contains(&space)
     }
 
     /// Allocate the configured global catalog in contiguous blocks across visible managed
@@ -1200,6 +1219,9 @@ impl WorkspaceStore {
                 workspace.home_space = Some(new_space);
             }
         }
+        if self.shared_catalog_desktops.remove(&old_space) {
+            self.shared_catalog_desktops.insert(new_space);
+        }
         if old_space == new_space || !self.active_workspace_per_space.contains_key(&old_space) {
             return Vec::new();
         }
@@ -1246,6 +1268,7 @@ impl WorkspaceStore {
         }
         self.order.retain(|id| !removed.contains(id));
         self.active_workspace_per_space.remove(&space);
+        self.shared_catalog_desktops.remove(&space);
         for activation in self.active_workspace_per_space.values_mut() {
             for slot in [&mut activation.previous, &mut activation.remembered] {
                 *slot = slot.filter(|id| !removed.contains(id));
@@ -1293,6 +1316,12 @@ impl WorkspaceStore {
 
     pub fn last_workspace(&self, space: SpaceId) -> Option<VirtualWorkspaceId> {
         self.active_workspace_per_space.get(&space)?.previous
+    }
+
+    pub fn set_last_workspace(&mut self, space: SpaceId, previous: Option<VirtualWorkspaceId>) {
+        if let Some(activation) = self.active_workspace_per_space.get_mut(&space) {
+            activation.previous = previous;
+        }
     }
 
     pub fn active_workspace(&self, space: SpaceId) -> Option<VirtualWorkspaceId> {
@@ -1668,6 +1697,9 @@ impl WorkspaceStore {
         };
 
         let rule_override = rule_decision.as_ref().and_then(|decision| decision.manage);
+        let rule_suppresses_ffm = rule_decision
+            .as_ref()
+            .is_some_and(|decision| decision.disable_focus_follows_mouse == Some(true));
         let admitted = window_store
             .window(window_id)
             .map(|window| window.is_admitted_with_override(rule_override))
@@ -1677,6 +1709,10 @@ impl WorkspaceStore {
         if let Some(window) = window_store.window_mut(window_id) {
             window.manage_override = rule_override;
         }
+        window_store.replace_rule_suppresses_ffm(
+            window_id,
+            rule_suppresses_ffm && (admitted || rule_override == Some(false)),
+        );
         if !admitted {
             if !window_store.is_temporarily_unavailable(window_id) || rule_override == Some(false) {
                 window_store.clear_rule_floating(window_id);
@@ -1689,7 +1725,7 @@ impl WorkspaceStore {
         }
 
         let (workspace, grid, cell, floating, position, size, focus) =
-            rule_decision.map_or((None, None, None, false, None, None, false), |decision| {
+            rule_decision.map_or((None, None, None, None, None, None, false), |decision| {
                 (
                     decision.workspace,
                     decision.grid,
@@ -1726,10 +1762,11 @@ impl WorkspaceStore {
             error!("Failed to apply window workspace assignment");
             return Err(WorkspaceError::AssignmentFailed);
         }
-        let was_rule_floating = window_store.replace_rule_floating(window_id, floating);
+        let rule_floating = floating == Some(true);
+        let was_rule_floating = window_store.replace_rule_floating(window_id, rule_floating);
         // Focus is a placement side effect, not persistent state. Rediscovery may
         // reapply the same rule repeatedly, so only emit it for a real transition.
-        let focus = focus && (workspace_changed || was_rule_floating != floating);
+        let focus = focus && (workspace_changed || was_rule_floating != rule_floating);
         Ok(AppRuleResult::Managed(AppRuleEffects {
             source_workspace: prior_assignment,
             names_workspace: workspace.is_some(),
@@ -1761,6 +1798,7 @@ impl WorkspaceStore {
                 window_title,
                 ax_role,
                 ax_subrole,
+                is_resizable: None,
                 window_tags: None,
                 initial_size: None,
             },
@@ -2566,20 +2604,8 @@ mod tests {
         settings.default_workspace_count = 3;
         settings.app_rules = vec![AppWorkspaceRule {
             app_id: Some("com.example.unmanaged".into()),
-            workspace: None,
-            grid: None,
-            cell: None,
-            floating: false,
-            position: None,
-            size: None,
-            focus: false,
             manage: Some(false),
-            app_name: None,
-            title_regex: None,
-            title_substring: None,
-            ax_role: None,
-            ax_subrole: None,
-            window_tags: None,
+            ..Default::default()
         }];
         let mut manager = WorkspaceStore::new_with_config(&settings, &LayoutSettings::default());
         let old_space = SpaceId::new(1);
@@ -2754,7 +2780,7 @@ mod tests {
             // Floating by app_id
             AppWorkspaceRule {
                 app_id: Some("com.example.test".into()),
-                floating: true,
+                floating: Some(true),
                 manage: Some(true),
                 ..Default::default()
             },
@@ -2784,7 +2810,7 @@ mod tests {
             // AX role + subrole floating
             AppWorkspaceRule {
                 app_id: Some("com.example.special".into()),
-                floating: true,
+                floating: Some(true),
                 manage: Some(true),
                 ax_role: Some("AXWindow".into()),
                 ax_subrole: Some("AXDialog".into()),
@@ -2807,7 +2833,7 @@ mod tests {
             AppWorkspaceRule {
                 app_id: Some("app.zen-browser.zen".into()),
                 workspace: Some(WorkspaceSelector::Index(3)),
-                floating: true,
+                floating: Some(true),
                 manage: Some(true),
                 title_substring: Some("bitwarden".into()),
                 ..Default::default()
@@ -2829,7 +2855,7 @@ mod tests {
             None,
             None,
         );
-        assert!(assignment.floating);
+        assert_eq!(assignment.floating, Some(true));
 
         manager.remove_window(&mut window_store, w_float);
 
@@ -2845,7 +2871,7 @@ mod tests {
             None,
             None,
         );
-        assert!(assignment_again.floating);
+        assert_eq!(assignment_again.floating, Some(true));
 
         // 2. Match by app_name
         let w_name = WindowId::new(20, 2);
@@ -2910,7 +2936,7 @@ mod tests {
             Some("AXWindow"),
             Some("AXDialog"),
         );
-        assert!(ax_assignment.floating);
+        assert_eq!(ax_assignment.floating, Some(true));
 
         // 5. Workspace name resolution
         let w_named = WindowId::new(50, 6);
@@ -2943,7 +2969,7 @@ mod tests {
             None,
             None,
         );
-        assert!(!bw2_initial_assignment.floating);
+        assert_eq!(bw2_initial_assignment.floating, None);
         let bw2_updated_assignment = assign(
             &mut manager,
             &mut window_store,
@@ -2959,7 +2985,7 @@ mod tests {
         let expected_updated = manager.list_workspaces(space2).get(3).unwrap().0;
         assert_eq!(bw2_initial_assignment.workspace_id, expected_initial);
         assert_eq!(bw2_updated_assignment.workspace_id, expected_updated);
-        assert!(bw2_updated_assignment.floating);
+        assert_eq!(bw2_updated_assignment.floating, Some(true));
     }
 
     #[test]

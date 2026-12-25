@@ -1,14 +1,15 @@
-use cgs::controls::SheetActions;
-use cgs::layout::VStack;
-use cgs::settings::Section;
-use cgs::text::SectionTitle;
-use cgs::view::NativeView;
-use cgs::{CGPoint, CGRect, CGSize, Insets, Ui};
+use cgs::ui::controls::SheetActions;
+use cgs::ui::layout::VStack;
+use cgs::ui::settings::Section;
+use cgs::ui::text::SectionTitle;
+use cgs::ui::view::NativeView;
+use cgs::ui::{CGPoint, CGRect, CGSize, Insets, Ui};
 use objc2::Message;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSButton, NSColor, NSColorPanel, NSColorWell, NSControl,
-    NSPopUpButton, NSSegmentedControl, NSSlider, NSSwitch, NSTableView, NSView,
+    NSImageView, NSPopUpButton, NSScrollView, NSScrollerStyle, NSSegmentedControl, NSSlider,
+    NSSwitch, NSTableView, NSView,
 };
 
 use super::*;
@@ -549,21 +550,30 @@ pub fn run(ui: Ui) {
             }
             let window = settings.window.ns_window();
             let content = window.contentView().unwrap();
-            // Switching layouts never resizes the window, even at its smallest useful size.
-            for size in [CGSize::new(700.0, 420.0), CGSize::new(760.0, 500.0)] {
-                window.setContentSize(size);
-                content.layoutSubtreeIfNeeded();
-                let frame = window.frame();
-                for (title, _) in pages::layouts().iter().chain(pages::layouts()) {
-                    unsafe { tile(root, title).unwrap().performClick(None) };
+            let scroll = find::<NSScrollView>(root).unwrap();
+            let original_style = scroll.scrollerStyle();
+            for style in [NSScrollerStyle::Legacy, NSScrollerStyle::Overlay] {
+                scroll.setScrollerStyle(style);
+                for size in [CGSize::new(700.0, 420.0), CGSize::new(760.0, 500.0)] {
+                    window.setContentSize(size);
                     content.layoutSubtreeIfNeeded();
-                    assert_eq!(
-                        window.frame(),
-                        frame,
-                        "{title} keeps the window size at {size:?}"
-                    );
+                    // Let AppKit clamp the narrow request to the window's minimum width.
+                    window.displayIfNeeded();
+                    let frame = window.frame();
+                    assert_eq!(scroll.scrollerStyle(), style);
+                    for (title, _) in pages::layouts().iter().chain(pages::layouts()) {
+                        unsafe { tile(root, title).unwrap().performClick(None) };
+                        content.layoutSubtreeIfNeeded();
+                        window.displayIfNeeded();
+                        assert_eq!(
+                            window.frame(),
+                            frame,
+                            "{title} keeps the window frame with {style:?} scroll bars at {size:?}"
+                        );
+                    }
                 }
             }
+            scroll.setScrollerStyle(original_style);
             window.setContentSize(CGSize::new(880.0, 660.0));
             content.layoutSubtreeIfNeeded();
             let frame = settings.window.ns_window().frame();
@@ -1506,7 +1516,7 @@ fn keyboard_controls(
         action(root, "Clear shortcut").is_none(),
         "idle rows must not allocate recording-only buttons"
     );
-    let _host = cgs::window::Window::new(&ui).content(page.view.clone());
+    let _host = cgs::ui::window::Window::new(&ui).content(page.view.clone());
     _host.ns_window().setContentSize(CGSize::new(700.0, 600.0));
     _host.show();
     root.layoutSubtreeIfNeeded();
@@ -1927,8 +1937,19 @@ fn keyboard_controls(
     let event = unsafe { objc2_app_kit::NSEvent::enterExitEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_trackingNumber_userData(
         objc2_app_kit::NSEventType::MouseEntered, CGPoint::ZERO, none, 0.0, 0, None, 0, 0, std::ptr::null_mut(),
     ) }.unwrap();
-    unsafe { hover.superview() }.unwrap().mouseEntered(&event);
-    assert!(extra.isHidden());
+    let line = unsafe { hover.superview() }.unwrap();
+    let content = unsafe { line.superview() }.unwrap();
+    let card = unsafe { content.superview() }.unwrap();
+    let fill = card.subviews().firstObject().unwrap();
+    assert_eq!(fill.frame(), card.bounds());
+    fill.mouseEntered(&event);
+    assert!(fill.layer().unwrap().opacity() > 0.0);
+    assert!(
+        extra.isHidden(),
+        "row hover must leave the recorder action hidden"
+    );
+    fill.mouseExited(&event);
+    assert_eq!(fill.layer().unwrap().opacity(), 0.0);
     hover.mouseEntered(&event);
     assert!(!extra.isHidden());
     // Adding records another key for the same command, with the same conflict checks.
@@ -2034,7 +2055,7 @@ fn keyboard_controls(
     assert!(!edited.keys.contains_key("Alt + N"));
     assert_eq!(edited.keys["Alt + H"], balance);
     assert_eq!(keys_of("Balance"), [["⌥H"]]);
-    root.setFrameSize(CGSize::new(cgs::view::Metrics::DETAIL_MIN_WIDTH, 600.0));
+    root.setFrameSize(CGSize::new(cgs::ui::view::Metrics::DETAIL_MIN_WIDTH, 600.0));
     root.layoutSubtreeIfNeeded();
     assert!(
         find::<objc2_app_kit::NSScrollView>(root)
@@ -2044,7 +2065,7 @@ fn keyboard_controls(
             .frame()
             .size
             .width
-            <= cgs::view::Metrics::DETAIL_MIN_WIDTH
+            <= cgs::ui::view::Metrics::DETAIL_MIN_WIDTH
     );
     assert!(pending.try_recv().is_err());
     let mut empty = settings.model().source.borrow().as_ref().clone();
@@ -2173,7 +2194,9 @@ fn interface_controls(
     settings: &Settings,
     pending: &mut tokio::sync::mpsc::UnboundedReceiver<Request>,
 ) {
-    use crate::common::config::{ConfigDocument, HorizontalPlacement, MenuBarDisplayMode};
+    use crate::common::config::{
+        ConfigDocument, HorizontalPlacement, MenuBarDisplayMode, TextIndicatorStyle,
+    };
     let original = settings.model().source.borrow().as_ref().clone();
     let mut source = original.clone();
     let root = root_window(settings);
@@ -2200,13 +2223,78 @@ fn interface_controls(
     toggle("Show menu bar indicator", true);
     commit(&mut source, pending);
     let mode = named::<NSPopUpButton>(&root, "Workspaces to show").unwrap();
+    let text_indicator_style = named::<NSPopUpButton>(&root, "Text indicator appearance").unwrap();
     assert!(mode.isEnabled());
+    assert!(!text_indicator_style.isEnabled());
     choose(&mode, 1);
     commit(&mut source, pending);
     assert_eq!(source.settings.ui.menu_bar.mode, MenuBarDisplayMode::Active);
+    source.virtual_workspaces.workspace_names = vec!["Code.Review".into(), "Reading Room".into()];
+    settings.synchronize(source.clone());
+    let code = named::<NSButton>(&root, "Code.Review").unwrap();
+    let reading = named::<NSButton>(&root, "Reading Room").unwrap();
+    assert!(!code.isEnabled() && !reading.isEnabled());
+    source.settings.ui.menu_bar.display_style = crate::common::config::WorkspaceDisplayStyle::Text;
+    settings.synchronize(source.clone());
+    assert!(code.isEnabled() && reading.isEnabled());
+    assert!(text_indicator_style.isEnabled());
+    choose(&text_indicator_style, 1);
+    commit(&mut source, pending);
+    assert_eq!(
+        source.settings.ui.menu_bar.text_indicator_style,
+        TextIndicatorStyle::Badge
+    );
+    let preview = named::<NSImageView>(&root, "Code.Review").expect("named label badge preview");
+    assert!(preview.isAccessibilityElement());
+    assert!(preview.image().unwrap().isTemplate());
+    let window = settings.window.ns_window();
+    window.orderFront(None);
+    fn visible_button(view: &NSView, name: &str) -> Option<Retained<NSButton>> {
+        if let Some(button) = view.downcast_ref::<NSButton>()
+            && button.accessibilityLabel().is_some_and(|l| l.to_string() == name)
+        {
+            return Some(button.retain());
+        }
+        view.subviews().iter().find_map(|child| visible_button(&child, name))
+    }
+    let pick = |button: &NSButton, query: &str, name: &str| {
+        root.layoutSubtreeIfNeeded();
+        button.scrollRectToVisible(button.bounds());
+        unsafe { button.performClick(None) };
+        let field = NSApplication::sharedApplication(settings.router.ui.mtm())
+            .windows()
+            .iter()
+            .filter(|w| w.isVisible())
+            .filter_map(|w| w.contentView())
+            .find_map(|v| named::<objc2_app_kit::NSSearchField>(&v, "Search symbols"))
+            .expect("symbol popover");
+        let content = field.window().unwrap().contentView().unwrap();
+        if !query.is_empty() {
+            change_text(&field, query);
+        }
+        content.layoutSubtreeIfNeeded();
+        unsafe { visible_button(&content, name).expect(name).performClick(None) };
+    };
+    pick(&code, "HAMMER fill", "hammer.fill");
+    commit(&mut source, pending);
+    assert!(code.image().is_some());
+    pick(&reading, "", "book");
+    commit(&mut source, pending);
+    let preview = named::<NSImageView>(&root, "Reading Room").expect("named symbol badge preview");
+    assert!(preview.isAccessibilityElement());
+    assert_eq!(code.title().to_string(), "hammer.fill");
+    pick(&code, "", "Use Name");
+    commit(&mut source, pending);
+    assert!(code.image().is_none());
+    window.orderOut(None);
+    assert_eq!(
+        source.settings.ui.menu_bar.workspace_symbols,
+        [("Reading Room".into(), "book".into())].into()
+    );
     toggle("Show menu bar indicator", false);
     commit(&mut source, pending);
     assert!(!mode.isEnabled());
+    assert!(!text_indicator_style.isEnabled());
 
     settings.router.navigate(Category::Overview);
     assert!(named::<NSButton>(&root, "Check Screen Recording Access…").is_some());
@@ -2613,6 +2701,16 @@ fn late_runtime_populates_picker(
         .find(|content| find::<NSTableView>(content).is_some())
         .expect("application picker popover");
     let list = find::<NSTableView>(&picker).unwrap();
+    let search = find::<objc2_app_kit::NSSearchField>(&picker).unwrap();
+    picker.layoutSubtreeIfNeeded();
+    let field = search.frame();
+    let size = picker.bounds().size;
+    assert!(
+        field.origin.x >= 8.0 && size.width - field.origin.x - field.size.width >= 8.0,
+        "leave room for the search field focus ring"
+    );
+    let results = list.enclosingScrollView().unwrap();
+    assert!(results.bounds().size.height >= 5.0 * list.rowHeight() - 1.0);
     assert_eq!(list.numberOfRows(), 0);
     settings.refresh_applications(vec![rift_protocol::ApplicationData {
         pid: 1,
@@ -2622,6 +2720,12 @@ fn late_runtime_populates_picker(
         window_count: 1,
     }]);
     assert_eq!(list.numberOfRows(), 1, "late runtime populates an open picker");
+    picker.layoutSubtreeIfNeeded();
+    assert_eq!(picker.bounds().size, size);
+    change_text(&search, "no matches");
+    assert_eq!(list.numberOfRows(), 0);
+    change_text(&search, "dev.test");
+    assert_eq!(list.numberOfRows(), 1);
     list.selectRowIndexes_byExtendingSelection(
         &objc2_foundation::NSIndexSet::indexSetWithIndex(0),
         false,
@@ -2654,6 +2758,69 @@ fn late_runtime_populates_picker(
         Some("dev.test.Late"),
         "inventory refresh preserves the chosen matcher"
     );
+    // Verify resizable (primary), optional floating, percentage size, and FFM controls in the open rule sheet.
+    let content = settings
+        .model()
+        .sheet
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .ns_window()
+        .contentView()
+        .unwrap();
+    let rule = || draft.source.borrow().virtual_workspaces.app_rules.last().unwrap().clone();
+    let resizable = named::<NSPopUpButton>(&content, "Resizable").unwrap();
+    assert!(
+        named::<objc2_app_kit::NSTextField>(&content, "Title regex").is_none(),
+        "Advanced matching starts collapsed when unused"
+    );
+    choose(&resizable, 2);
+    assert_eq!(rule().is_resizable, Some(false));
+    unsafe {
+        named::<NSButton>(&content, "Set initial size and position")
+            .unwrap()
+            .performClick(None)
+    };
+
+    let floating = named::<NSPopUpButton>(&content, "Floating").unwrap();
+    let pos_x = named::<objc2_app_kit::NSTextField>(&content, "Horizontal position").unwrap();
+    assert!(!pos_x.isEnabled());
+    choose(&floating, 1);
+    assert_eq!(rule().floating, Some(true));
+    assert!(pos_x.isEnabled());
+
+    let width_unit = named::<NSPopUpButton>(&content, "Width unit").unwrap();
+    let width_field = editable(&named::<NSView>(&content, "Width").unwrap()).unwrap();
+    choose(&width_unit, 1);
+    width_field.setStringValue(&objc2_foundation::NSString::from_str("50"));
+    unsafe {
+        let note = objc2_foundation::NSNotification::notificationWithName_object(
+            &objc2_foundation::NSString::from_str("NSControlTextDidEndEditingNotification"),
+            Some(&*width_field),
+        );
+        let _: () =
+            objc2::msg_send![&*width_field.delegate().unwrap(), controlTextDidEndEditing: &*note];
+    }
+    assert_eq!(
+        rule().size.and_then(|s| s.resize()).and_then(|s| s.w),
+        Some(crate::common::config::RuleSizeValue::Percent(50.0))
+    );
+    choose(&width_unit, 0);
+    assert_eq!(
+        rule().size.and_then(|s| s.resize()).and_then(|s| s.w),
+        Some(crate::common::config::RuleSizeValue::Points(50.0))
+    );
+
+    choose(&floating, 2);
+    assert_eq!(rule().floating, Some(false));
+    assert!(!pos_x.isEnabled());
+
+    let ffm = named::<NSPopUpButton>(&content, "Focus follows mouse").unwrap();
+    choose(&ffm, 1);
+    assert_eq!(rule().disable_focus_follows_mouse, Some(true));
+    choose(&ffm, 2);
+    assert_eq!(rule().disable_focus_follows_mouse, Some(false));
+
     settings.model().close_sheet();
     settings.router.navigate(Category::General);
     while let Ok(request) = pending.try_recv() {
@@ -2790,7 +2957,7 @@ pub fn render(
         .app_rules
         .push(crate::common::config::AppWorkspaceRule {
             app_id: Some("com.example.Tool".into()),
-            floating: true,
+            floating: Some(true),
             ..Default::default()
         });
     snapshot
@@ -2854,7 +3021,7 @@ pub fn render(
             .push(SectionTitle::new(&ui, "Workspace 2"))
             .push(page.view.clone())
             .push(SheetActions::new(&ui));
-        let sheet = cgs::window::Window::new(&ui).title("Workspace 2").content(content);
+        let sheet = cgs::ui::window::Window::new(&ui).title("Workspace 2").content(content);
         let sheet_window = sheet.ns_window();
         sheet_window.setAppearance(window.appearance().as_deref());
         let view = sheet_window.contentView().unwrap();

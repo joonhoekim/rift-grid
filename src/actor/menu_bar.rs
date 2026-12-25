@@ -3,7 +3,7 @@ use std::process::Child;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cgs::MainThreadMarker;
+use cgs::ui::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSMenu, NSRunningApplication};
 use objc2_core_foundation::CGRect;
 use parking_lot::Mutex;
@@ -352,7 +352,7 @@ impl Menu {
                 Self::open_path_or_url("https://github.com/acsandmann/rift");
             }
             MenuAction::OpenDocumentation => {
-                Self::open_path_or_url("https://acsandmann.github.io/rift-docs/");
+                Self::open_path_or_url("https://rift.software/");
             }
             MenuAction::OpenMatrix => {
                 Self::open_path_or_url("https://matrix.to/#/#rift:matrix.org");
@@ -383,7 +383,7 @@ impl Menu {
     }
 
     fn open_path_or_url(target: impl AsRef<Path>) {
-        cgs::app::Application::open(&target.as_ref().to_string_lossy());
+        cgs::ui::app::Application::open(&target.as_ref().to_string_lossy());
     }
 
     fn reload_config(&self) {

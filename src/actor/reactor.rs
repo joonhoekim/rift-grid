@@ -531,10 +531,7 @@ impl Reactor {
             border_manager: borders::BorderManager::default(),
             grid_motion_manager: Default::default(),
             cell_focus: Default::default(),
-            workspace_switch_manager: managers::WorkspaceSwitchManager {
-                active_workspace_switch: None,
-                pending_workspace_switch_origin: None,
-            },
+            workspace_switch_manager: managers::WorkspaceSwitchManager::default(),
             record,
             channels: managers::Channels {
                 input_tx: None,
@@ -590,6 +587,7 @@ impl Reactor {
         }
         self.space_state.revision = revision;
         self.space_state.authoritative = false;
+        self.workspace_switch_manager.clear_auto_rollback();
         self.drag_manager.reset();
         self.defer_window_inventory_refresh();
     }
@@ -812,6 +810,42 @@ impl Reactor {
         membership
     }
 
+    fn space_for_snapshot_entry(
+        &self,
+        wsid: WindowServerId,
+        observed: Option<SpaceId>,
+        invalidated_spaces: &[SpaceId],
+    ) -> Option<SpaceId> {
+        let Some(wid) = self.windows.tracked_window_id(wsid) else {
+            return self.resolve_native_space(wsid, observed);
+        };
+        if self.windows.record(wid).is_some_and(|r| r.pending_transfer().is_some()) {
+            return observed;
+        }
+        let target = self.resolve_native_space(wsid, observed)?;
+        // A parking write can leave a window below a neighboring display; keep its
+        // assigned space unless an unsolicited move corroborated `target`.
+        if let Some(home) = self.assigned_space_for_window_id(wid)
+            && home != target
+            && self.is_space_active(home)
+            && self.is_space_active(target)
+            && !invalidated_spaces.contains(&home)
+            && self.window_in_non_active_workspace(home, wid)
+            && let Some(screen) = self.space_state.screen_by_space(home)
+            && let Some(window) = self.windows.window(wid)
+            && self.layout_manager.parking_occluders.is_parked(
+                screen,
+                home,
+                wid,
+                window.frame_monotonic,
+            )
+            && !self.windows.matches_external_move(wid, target)
+        {
+            return Some(home);
+        }
+        Some(target)
+    }
+
     fn reconcile_authoritative_active_window_snapshot(
         &mut self,
         changes: &mut Changes,
@@ -840,19 +874,9 @@ impl Reactor {
         let native: Vec<_> = active_windows
             .iter()
             .map(|&(wsid, observed)| {
-                let pending = self
-                    .windows
-                    .tracked_window_id(wsid)
-                    .and_then(|wid| self.windows.record(wid))
-                    .and_then(|record| record.pending_transfer())
-                    .is_some();
                 (
                     wsid,
-                    if pending {
-                        observed
-                    } else {
-                        self.resolve_native_space(wsid, observed)
-                    },
+                    self.space_for_snapshot_entry(wsid, observed, invalidated_spaces),
                 )
             })
             .collect();
@@ -1026,7 +1050,10 @@ impl Reactor {
         let reactor = Rc::new(RefCell::new(reactor));
         let presenter = std::thread::Builder::new()
             .name("rift-presenter".into())
-            .spawn(move || animation::AnimationManager::run(animation_rx))
+            .spawn(move || {
+                crate::sys::dispatch::set_current_thread_user_interactive();
+                animation::AnimationManager::run(animation_rx);
+            })
             .expect("presentation thread");
         Self::run_reactor_loop(reactor, events).await;
         let _ = presenter.join();
@@ -1074,7 +1101,7 @@ impl Reactor {
             Event::InstallIpc(request) => crate::ipc::install_mach_server(reactor.clone(), request),
             Event::ReleaseClaims(release) => release.apply(&mut reactor.borrow_mut()),
             Event::MouseFocusPending(publisher) => {
-                if reactor.borrow().transient_blocks_mouse_focus() {
+                if reactor.borrow().blocks_mouse_focus() {
                     publisher.take_latest();
                     return;
                 }
@@ -1177,6 +1204,7 @@ impl Reactor {
                         || crate::sys::app::is_own_window_focused(window))
                     && self.layout_manager.layout_engine.focused_window() == Some(window)
                 {
+                    let previous = self.default_query_space();
                     if let Some(space) = self.assigned_space_for_window_id(window)
                         && self.is_space_active(space)
                         && self.space_state.screen_by_space(space).is_some()
@@ -1184,7 +1212,7 @@ impl Reactor {
                             || self.space_state.menu_bar_space != Some(space))
                         && self.activate_display_context_now(space)
                     {
-                        self.maybe_send_menu_update();
+                        self.publish_pointer_display_change(previous);
                     }
                     self.mouse_inventory_hit = None;
                     // Refresh the command display without native queries or
@@ -1194,8 +1222,9 @@ impl Reactor {
                 Event::MouseMoved(wsid)
             }
             Event::MouseMovedToEmptyDisplay(point) => {
+                let previous = self.default_query_space();
                 if self.activate_empty_display_at_point(point) {
-                    self.maybe_send_menu_update();
+                    self.publish_pointer_display_change(previous);
                 }
                 return;
             }
@@ -1351,11 +1380,13 @@ impl Reactor {
         if matches!(event, Event::FocusInput) {
             self.focus_input();
             self.suppress_auto_workspace_switch_until_input = false;
+            self.workspace_switch_manager.clear_auto_rollback();
             return;
         }
         self.expire_focus(Instant::now());
         if matches!(event, Event::KeyboardInput) {
             self.suppress_auto_workspace_switch_until_input = false;
+            self.workspace_switch_manager.clear_auto_rollback();
             self.record.on_event(&event);
             return;
         }
@@ -1392,6 +1423,7 @@ impl Reactor {
         self.observe_transient_lifecycle(&event);
         let may_make_ready = matches!(&event, Event::SpaceStateChanged(_));
         let visibility_changed = borders::changes_visibility(&event);
+        let previously_focused_space = self.default_query_space();
         let previously_focused_window = self.main_window();
         let claim_suppressed_ffm =
             self.windows.suppresses_focus_follows_mouse(previously_focused_window);
@@ -1402,8 +1434,25 @@ impl Reactor {
         {
             self.grid_motion_after(before);
         }
+        // Moving focus between visible workspaces changes is_focused without
+        // changing either display's active workspace or window membership.
+        if let Some(space) =
+            self.default_query_space().filter(|&s| Some(s) != previously_focused_space)
+        {
+            changes.space(space).workspace_changed = true;
+        }
         changes.refresh_notifications |= transient_count != self.transient_focus.windows.len();
         let focused_window = self.main_window();
+        // A floating window or a window on another display can take focus
+        // without changing either stack's selection.
+        if focused_window != previously_focused_window && self.config.settings.ui.stack_line.enabled
+        {
+            for window in [previously_focused_window, focused_window].into_iter().flatten() {
+                if let Some(space) = self.best_space_for_window_id(window) {
+                    changes.space(space).tabs_changed = true;
+                }
+            }
+        }
         changes.refresh_ffm |=
             claim_suppressed_ffm != self.windows.suppresses_focus_follows_mouse(focused_window);
         let ready_space = if error.is_none() && may_make_ready && self.startup_ready.is_some() {
@@ -1507,6 +1556,9 @@ impl Reactor {
         ) {
             self.suppress_auto_workspace_switch_until_input = false;
         }
+        if matches!(event, Event::MouseUp(_) | Event::Command(_)) {
+            self.workspace_switch_manager.clear_auto_rollback();
+        }
 
         match event {
             Event::TopologyInvalidated(revision) => {
@@ -1516,12 +1568,14 @@ impl Reactor {
             Event::SystemWoke => {
                 self.drag_manager.reset();
                 self.suppress_auto_workspace_switch_until_input = true;
+                self.workspace_switch_manager.clear_auto_rollback();
                 changes.refresh_notifications = true;
                 return Ok(());
             }
             Event::SessionDidBecomeActive => {
                 self.focus_input();
                 self.suppress_auto_workspace_switch_until_input = true;
+                self.workspace_switch_manager.clear_auto_rollback();
                 return Ok(());
             }
             _ => {}
@@ -1583,6 +1637,14 @@ impl Reactor {
                     Vec::new(),
                     None,
                 );
+                if self.windows.has_pending_window_for_pid(pid)
+                    || self
+                        .main_window_tracker
+                        .window_server_focus()
+                        .is_some_and(|w| w.pid == pid && self.window_needs_inventory(w))
+                {
+                    changes.inventory(pid);
+                }
                 if self.main_window_tracker.is_globally_frontmost(pid) {
                     self.send_app_request(pid, Request::ApplicationGloballyActivated(pid));
                 }
@@ -1974,6 +2036,26 @@ impl Reactor {
                     );
                 }
                 let dragging = self.is_dragging_window(wid);
+                if !dragging
+                    && let Some(home) = assigned_space
+                    && self.windows.can_place_window(wid)
+                    && self.windows.record(wid).is_some_and(|r| r.pending_transfer().is_none())
+                    && self.window_in_non_active_workspace(home, wid)
+                    && let Some(screen) = self.space_state.screen_by_space(home)
+                    && !self
+                        .layout_manager
+                        .parking_occluders
+                        .is_parked(screen, home, wid, new_frame)
+                {
+                    let target = self
+                        .screen_for_point(new_frame.mid())
+                        .and_then(|screen| screen.space)
+                        .filter(|&space| space != home && self.is_space_active(space));
+                    self.windows.observe_external_move(wid, target);
+                    if target.is_some() {
+                        self.request_space_snapshot();
+                    }
+                }
                 let (old_space, new_space) =
                     if !dragging && assigned_space.is_some() && new_space != assigned_space {
                         self.request_space_snapshot();
@@ -2290,7 +2372,7 @@ impl Reactor {
                 return Ok(());
             }
             Event::MouseMoved(wsid) => {
-                if self.transient_blocks_mouse_focus() {
+                if self.blocks_mouse_focus() {
                     return Ok(());
                 }
                 let window = self.windows.tracked_window_id(wsid);
@@ -2561,6 +2643,12 @@ impl Reactor {
                 } else {
                     warn!(?server, "Close target not found");
                 }
+                return Ok(());
+            }
+            Event::Command(Command::Reactor(ReactorCommand::CycleWorkspaceWindows {
+                backwards,
+            })) => {
+                self.cycle_workspace_windows(changes, backwards);
                 return Ok(());
             }
             Event::Command(Command::Reactor(ReactorCommand::FocusWindow {
@@ -2923,7 +3011,7 @@ impl Reactor {
         error: Option<anyhow::Error>,
     ) {
         if self.focus.pending().is_some_and(|intent| {
-            (intent.pointer && self.transient_blocks_mouse_focus())
+            (intent.pointer && self.blocks_mouse_focus())
                 || !self.windows.contains_window(intent.window)
                 || (intent.pointer && self.windows.is_temporarily_unavailable(intent.window))
                 || self.windows.is_window_native_fullscreen_suspended(intent.window)
@@ -3534,6 +3622,7 @@ impl Reactor {
         let mut invalidated_spaces = Vec::new();
         let mut lost_local_desktops = Vec::new();
         if space_state.display_set_changed || space_state.should_force_refresh_layout {
+            let workspaces = self.layout_manager.layout_engine.workspaces();
             for (display, spaces) in &self.space_state.display_space_ids {
                 let current = space_state.display_space_ids.get(display);
                 for &space in spaces {
@@ -3546,6 +3635,7 @@ impl Reactor {
                     // The native inventory also knows the owners of unvisited desktops.
                     if sole_display == Some(display.as_str())
                         && !space_state.display_space_ids.values().any(|ids| ids.contains(&space))
+                        && !workspaces.holds_shared_catalog(space)
                     {
                         lost_local_desktops.push(space);
                     }
@@ -3618,7 +3708,7 @@ impl Reactor {
         );
         self.space_state.fullscreen_spaces = fullscreen_spaces;
         self.space_state.active_spaces = active_spaces;
-        if command_space_only_update {
+        if command_space_only_update && !self.windows.has_pending_external_moves() {
             self.space_state.menu_bar_space = menu_bar_space;
             if self.focus.pending().is_none() {
                 self.space_state.command_space = command_space;
@@ -3666,6 +3756,10 @@ impl Reactor {
                 .screens
                 .iter()
                 .map(|s| (&s.display_uuid, s.frame)));
+        if force_frames {
+            self.layout_manager.parking_occluders.clear();
+            self.windows.clear_pending_external_moves();
+        }
         if invalidates_pending_targets {
             self.clear_pending_hidden_window_targets();
         }
@@ -3811,6 +3905,9 @@ impl Reactor {
             !membership_complete,
             &invalidated_spaces,
         );
+        if membership_complete {
+            self.windows.clear_pending_external_moves();
+        }
         self.handle_active_space_change(changes, &previously_active);
         self.try_apply_pending_space_change(changes);
         self.last_screen_frames.extend(
@@ -4411,8 +4508,22 @@ impl Reactor {
         let focused_window = self
             .focused_window_for_discovery(pid, &window_spaces)
             .filter(|(_, wid)| !has_admitted_windows || new_window_ids.contains(wid));
+        let pointer_candidate = match new_window_ids.as_slice() {
+            [wid]
+                if known_visible.contains(wid)
+                    && (self.main_window_tracker.is_globally_frontmost(pid)
+                        || self.main_window_tracker.window_server_focus() == Some(*wid))
+                    && self.windows.window_ids_for_pid(pid).any(|id| {
+                        id != *wid && self.windows.workspace_for_window(id).is_some()
+                    }) =>
+            {
+                Some(*wid)
+            }
+            _ => None,
+        };
         self.reconcile_discovered_windows(changes, window_discovery::WindowDiscovery {
             pid,
+            pointer_candidate,
             known_visible: &known_visible,
             resumed: &resumed,
             app_info: &app_info,
@@ -4820,11 +4931,18 @@ impl Reactor {
             LayoutEvent::WindowRemoved(window) => Some(window),
             _ => None,
         };
+        let departed_window =
+            removed.or(suspended.filter(|&w| self.windows.is_temporarily_unavailable(w)));
+        let departed_pid = match event {
+            LayoutEvent::AppClosed(pid) => Some(pid),
+            _ => None,
+        };
         let removes_assignment =
             removed.is_some_and(|window| self.windows.workspace_for_window(window).is_some());
-        let focus_desktop = removed.is_some_and(|window| {
-            self.layout_manager.layout_engine.focused_window() == Some(window)
-        });
+        let focus_desktop =
+            self.layout_manager.layout_engine.focused_window().is_some_and(|focused| {
+                departed_window == Some(focused) || departed_pid == Some(focused.pid)
+            });
         self.prepare_refocus_before_removal(&event);
         let admitted = match &event {
             LayoutEvent::WindowAdded(_, wid) => Some(*wid),
@@ -4909,6 +5027,11 @@ impl Reactor {
             }
             self.reconcile_layout_response(changes, response, None);
         }
+        if (departed_window.is_some() || departed_pid.is_some())
+            && self.maybe_rollback_auto_workspace_switch(changes, departed_window, departed_pid)
+        {
+            return;
+        }
         if focus_desktop {
             changes.desktop_focus = self.workspace_command_space();
         }
@@ -4923,9 +5046,9 @@ impl Reactor {
         let Some(window) = self.windows.window(placement.window) else {
             return;
         };
-        let screen = if placement.position.is_some() {
+        let screen = if placement.needs_screen() {
             let Some(screen) = self.space_state.screen_by_space(placement.space) else {
-                warn!(window = ?placement.window, space = ?placement.space, "App-rule position needs screen geometry");
+                warn!(window = ?placement.window, space = ?placement.space, "App-rule placement needs screen geometry");
                 return;
             };
             screen.frame
@@ -4973,8 +5096,14 @@ impl Reactor {
         };
         let old_frame = window.frame_monotonic;
         let mut new_frame = old_frame;
-        new_frame.size.width = resize.size.w.unwrap_or(old_frame.size.width);
-        new_frame.size.height = resize.size.h.unwrap_or(old_frame.size.height);
+        new_frame.size.width = resize
+            .size
+            .w
+            .map_or(old_frame.size.width, |w| w.resolve(screen.frame.size.width));
+        new_frame.size.height = resize
+            .size
+            .h
+            .map_or(old_frame.size.height, |h| h.resolve(screen.frame.size.height));
         if old_frame.same_as(new_frame) {
             return false;
         }
@@ -5008,6 +5137,11 @@ impl Reactor {
             }
             _ => {}
         }
+    }
+
+    fn blocks_mouse_focus(&self) -> bool {
+        self.transient_blocks_mouse_focus()
+            || self.windows.suppresses_focus_follows_mouse(self.main_window())
     }
 
     fn transient_blocks_mouse_focus(&self) -> bool {
@@ -5273,6 +5407,7 @@ impl Reactor {
         }
 
         debug!(?workspace, pid, "Auto-switching to focused window's workspace");
+        let rollback = self.capture_auto_switch_rollback(space, workspace, window);
         self.store_current_floating_positions(space);
         self.workspace_switch_manager
             .start_workspace_switch(space, WorkspaceSwitchOrigin::Auto);
@@ -5282,9 +5417,134 @@ impl Reactor {
             workspace,
             Some(window),
         );
+        if response.changed
+            && let Some(rollback) = rollback
+        {
+            self.workspace_switch_manager.record_auto_rollback(rollback);
+        }
         changes.workspace_changed(space);
         changes.arrange(Some(space), Presentation::WorkspaceSwitch);
         self.reconcile_layout_response(changes, response, None);
+        true
+    }
+
+    fn capture_auto_switch_rollback(
+        &self,
+        space: SpaceId,
+        to_workspace: crate::model::virtual_workspace::VirtualWorkspaceId,
+        activated: WindowId,
+    ) -> Option<managers::AutoSwitchRollback> {
+        let workspaces = self.layout_manager.layout_engine.workspaces();
+        let from_workspace = workspaces.active_workspace(space)?;
+        let is_departing = |wid: WindowId| {
+            wid != activated
+                && self.windows.contains_window(wid)
+                && !self.windows.is_temporarily_unavailable(wid)
+        };
+        let departing_window = self
+            .layout_manager
+            .layout_engine
+            .focused_window()
+            .filter(|&wid| {
+                is_departing(wid) && self.windows.workspace_for_window(wid) != Some(to_workspace)
+            })
+            .or_else(|| {
+                workspaces
+                    .last_focused_window(space, from_workspace)
+                    .filter(|&wid| is_departing(wid))
+            })?;
+        let departing_space = self
+            .assigned_space_for_window_id(departing_window)
+            .or_else(|| self.best_space_for_window_id(departing_window))?;
+        Some(managers::AutoSwitchRollback {
+            switched_space: space,
+            from_workspace,
+            to_workspace,
+            previous_workspace: workspaces.last_workspace(space),
+            departing_window,
+            departing_space,
+            at: Instant::now(),
+        })
+    }
+
+    fn maybe_rollback_auto_workspace_switch(
+        &mut self,
+        changes: &mut Changes,
+        departed_window: Option<WindowId>,
+        departed_pid: Option<pid_t>,
+    ) -> bool {
+        let Some(record) = self
+            .workspace_switch_manager
+            .take_matching_rollback(departed_window, departed_pid)
+        else {
+            return false;
+        };
+        if self.refreshes_blocked()
+            || self.is_in_drag()
+            || self.is_mission_control_active()
+            || !self.is_space_active(record.switched_space)
+        {
+            return false;
+        }
+
+        let workspaces = self.layout_manager.layout_engine.workspaces();
+        if workspaces.active_workspace(record.switched_space) != Some(record.to_workspace)
+            || workspaces.workspace_space(record.from_workspace) != Some(record.switched_space)
+        {
+            return false;
+        }
+
+        let switch_back_target = (record.switched_space == record.departing_space
+            && workspaces.settings.enabled
+            && workspaces.settings.switch_back_when_empty
+            && !self.windows.workspace_has_active_window(record.from_workspace))
+        .then_some(record.previous_workspace)
+        .flatten()
+        .filter(|&prev| {
+            workspaces.workspace_space(prev) == Some(record.switched_space)
+                && self.windows.workspace_has_active_window(prev)
+        });
+
+        let (target_ws, restored_prev) = match switch_back_target {
+            Some(prev) if prev == record.to_workspace => return false,
+            Some(prev) => (prev, Some(record.from_workspace)),
+            None => (record.from_workspace, record.previous_workspace),
+        };
+
+        debug!(
+            space = ?record.switched_space,
+            target = ?target_ws,
+            from = ?record.from_workspace,
+            to = ?record.to_workspace,
+            departing = ?record.departing_window,
+            "Rolling back auto workspace switch after departing window left"
+        );
+        self.cancel_focus();
+        changes.focus = None;
+        self.store_current_floating_positions(record.switched_space);
+        self.workspace_switch_manager
+            .start_workspace_switch(record.switched_space, WorkspaceSwitchOrigin::Auto);
+        let response = self.layout_manager.layout_engine.activate_workspace(
+            &mut self.windows,
+            record.switched_space,
+            target_ws,
+            None,
+        );
+        self.layout_manager
+            .layout_engine
+            .workspaces_mut()
+            .set_last_workspace(record.switched_space, restored_prev);
+        changes.workspace_changed(record.switched_space);
+        changes.arrange(Some(record.switched_space), Presentation::WorkspaceSwitch);
+
+        if record.switched_space != record.departing_space
+            && self.is_space_active(record.departing_space)
+        {
+            self.activate_display_context(changes, record.departing_space);
+            changes.fallback_focus = Some((record.departing_space, None));
+        } else {
+            self.reconcile_layout_response(changes, response, None);
+        }
         true
     }
 
@@ -5485,10 +5745,9 @@ impl Reactor {
             if changes.display_warp.is_some()
                 || (self.config.settings.mouse_follows_focus
                     && (self.workspace_switch_manager.pending_workspace_switch_origin.is_some()
-                        || self.assigned_space_for_window_id(window).is_some_and(|space| {
-                            self.layout_manager.layout_engine.active_layout_mode_at(space)
-                                == crate::common::config::LayoutMode::Scrolling
-                        })))
+                        || self
+                            .assigned_space_for_window_id(window)
+                            .is_some_and(|space| changes.for_space(space).presentation.is_some())))
             {
                 changes.focus_warp = Some(window);
                 None
@@ -5593,22 +5852,25 @@ impl Reactor {
     }
 
     fn focus_desktop_if_active_workspace_empty(&mut self, space: SpaceId) -> bool {
+        let active_workspace =
+            self.layout_manager.layout_engine.workspaces().active_workspace(space);
         if !self.is_space_active(space)
-            || !self
-                .layout_manager
-                .layout_engine
-                .workspaces()
-                .windows_in_active_workspace(&self.windows, space)
-                .is_empty()
+            || active_workspace.is_none_or(|ws| self.windows.workspace_has_active_window(ws))
         {
             return false;
         }
         let Some(screen) = self.space_state.screen_by_space(space) else {
             return false;
         };
-        let Some(taken) =
-            self.cell_focus.take_focus(&self.layout_manager.layout_engine, space, screen)
-        else {
+        let finder_psn = |pid| self.apps.get(&pid)?.handle.finder_psn();
+        let Some(taken) = self.cell_focus.take_focus(
+            &self.layout_manager.layout_engine,
+            space,
+            screen,
+            &self.space_state.screens,
+            finder_psn,
+        ) else {
+            warn!(?space, "Could not focus the desktop of an empty display");
             return false;
         };
         self.focus_input();
@@ -6152,24 +6414,35 @@ impl Reactor {
         &mut self,
         changes: &mut Changes,
         window: WindowId,
-        space: SpaceId,
+        effects: crate::model::AppRuleEffects,
+        only_if_empty: bool,
     ) {
-        let engine = &self.layout_manager.layout_engine;
-        if engine.workspaces().settings.mode != crate::common::config::WorkspaceMode::Global {
+        let workspaces = self.layout_manager.layout_engine.workspaces();
+        if workspaces.settings.mode != crate::common::config::WorkspaceMode::Global
+            || effects.source_workspace.is_some()
+            || effects.names_workspace
+            || self.is_dragging_window(window)
+            || !self.windows.window(window).is_some_and(|state| state.info.is_standard)
+        {
             return;
         }
-        let Some(target_screen) = window_server::current_cursor_location()
+        let Some(source) = self.assigned_space_for_window_id(window) else {
+            return;
+        };
+        let Some(target) = window_server::current_cursor_location()
             .ok()
-            .and_then(|point| self.screen_for_point(point))
-            .filter(|screen| screen.space.is_some_and(|s| s != space && self.is_space_active(s)))
-            .cloned()
+            .and_then(|point| self.screen_for_point(point)?.space)
+            .filter(|&space| space != source && self.is_space_active(space))
         else {
             return;
         };
-        if !self.windows.window(window).is_some_and(|state| state.info.is_standard) {
+        if only_if_empty
+            && (self.workspace_command_space() != Some(target)
+                || !workspaces.windows_in_active_workspace(&self.windows, target).is_empty())
+        {
             return;
         }
-        self.move_window_to_display(changes, window, space, target_screen.space.unwrap());
+        self.move_window_to_display(changes, window, source, target);
     }
 
     /// A user-initiated transfer may add a workspace to an exposed empty display.
@@ -6248,8 +6521,19 @@ impl Reactor {
         changed
     }
 
+    // Pointer fast paths skip the normal dispatch and publication pass.
+    fn publish_pointer_display_change(&mut self, previous: Option<SpaceId>) {
+        if let Some(space) = self.default_query_space().filter(|&s| Some(s) != previous) {
+            self.publish_space_changes(space, SpaceChange {
+                workspace_changed: true,
+                ..Default::default()
+            });
+        }
+        self.maybe_send_menu_update();
+    }
+
     fn activate_empty_display_at_point(&mut self, point: CGPoint) -> bool {
-        if self.transient_blocks_mouse_focus()
+        if self.blocks_mouse_focus()
             || self.is_in_drag()
             || self.is_mission_control_active()
             || !matches!(self.menu_state, MenuState::Closed)

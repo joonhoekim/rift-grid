@@ -13,14 +13,17 @@ use objc2::{
     msg_send, sel,
 };
 use objc2_app_kit::{self, NSRunningApplication, NSWorkspace, NSWorkspaceApplicationKey};
+use objc2_core_foundation::{
+    CFDictionary, CFNotificationCenter, CFNotificationSuspensionBehavior, CFString,
+};
 use objc2_foundation::{
     NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
     NSNotificationSuspensionBehavior, NSObject, NSProcessInfo, NSString,
 };
 use tracing::{debug, info_span, trace, warn};
 
-use super::spaces;
 use super::wm_controller::{self, WmEvent};
+use super::{input, spaces};
 use crate::sys::app::NSRunningApplicationExt;
 use crate::sys::dispatch::DispatchExt;
 use crate::sys::power::{init_power_state, set_low_power_mode_state};
@@ -30,6 +33,7 @@ use crate::sys::skylight::{CGDisplayRegisterReconfigurationCallback, DisplayReco
 struct Instance {
     events_tx: wm_controller::Sender,
     spaces_tx: spaces::Sender,
+    input_tx: input::Sender,
     session_inactive_hint: Cell<bool>,
 }
 
@@ -68,7 +72,13 @@ define_class! {
         #[unsafe(method(recvWakeEvent:))]
         fn recv_wake_event(&self, notif: &NSNotification) {
             trace!("{notif:#?}");
+            self.ivars().input_tx.send(input::Request::AccessibilityChanged);
             self.send_space_event(spaces::Event::SystemDidWake);
+        }
+
+        #[unsafe(method(recvAccessibilityChanged:))]
+        fn recv_accessibility_changed(&self, _: &NSNotification) {
+            self.ivars().input_tx.send(input::Request::AccessibilityChanged);
         }
 
         #[unsafe(method(recvSleepEvent:))]
@@ -112,12 +122,7 @@ define_class! {
 }
 
 impl NotificationCenterInner {
-    fn new(events_tx: wm_controller::Sender, spaces_tx: spaces::Sender) -> Retained<Self> {
-        let instance = Instance {
-            events_tx,
-            spaces_tx,
-            session_inactive_hint: Cell::new(false),
-        };
+    fn new(instance: Instance) -> Retained<Self> {
         let handler: Retained<Self> = unsafe { msg_send![Self::alloc(), initWith: instance] };
         unsafe {
             CGDisplayRegisterReconfigurationCallback(
@@ -162,13 +167,15 @@ impl NotificationCenterInner {
         let span = info_span!("notification_center::handle_session_event", ?name);
         let _guard = span.enter();
 
-        if unsafe { NSWorkspaceSessionDidResignActiveNotification } == name
-            || name.to_string() == "com.apple.screenIsLocked"
-        {
+        let resigned = unsafe { NSWorkspaceSessionDidResignActiveNotification } == name;
+        let activated = unsafe { NSWorkspaceSessionDidBecomeActiveNotification } == name;
+        if resigned || activated {
+            self.ivars().input_tx.send(input::Request::SetSessionOnConsole(activated));
+        }
+
+        if resigned || name.to_string() == "com.apple.screenIsLocked" {
             self.enter_session_inactive();
-        } else if unsafe { NSWorkspaceSessionDidBecomeActiveNotification } == name
-            || name.to_string() == "com.apple.screenIsUnlocked"
-        {
+        } else if activated || name.to_string() == "com.apple.screenIsUnlocked" {
             self.leave_session_inactive();
         } else {
             warn!("Unexpected session event: {notif:?}");
@@ -277,6 +284,19 @@ impl NotificationCenterInner {
         self.send_space_event(spaces::Event::ScreenRefreshRequested);
     }
 
+    unsafe extern "C-unwind" fn tcc_changed(
+        _: *mut CFNotificationCenter,
+        observer: *mut c_void,
+        _: *const CFString,
+        _: *const c_void,
+        _: *const CFDictionary,
+    ) {
+        // The main run loop delivers this callback. NotificationCenter unregisters
+        // the observer before releasing the handler.
+        let handler = unsafe { &*observer.cast::<Self>() };
+        handler.ivars().input_tx.send(input::Request::AccessibilityChanged);
+    }
+
     unsafe extern "C" fn display_reconfig_callback(
         display_id: u32,
         flags: u32,
@@ -315,9 +335,26 @@ pub struct NotificationCenter {
     inner: Retained<NotificationCenterInner>,
 }
 
+impl Drop for NotificationCenter {
+    fn drop(&mut self) {
+        if let Some(center) = CFNotificationCenter::darwin_notify_center() {
+            unsafe { center.remove_every_observer(Retained::as_ptr(&self.inner).cast()) };
+        }
+    }
+}
+
 impl NotificationCenter {
-    pub fn new(events_tx: wm_controller::Sender, spaces_tx: spaces::Sender) -> Self {
-        let handler = NotificationCenterInner::new(events_tx.clone(), spaces_tx);
+    pub fn new(
+        events_tx: wm_controller::Sender,
+        spaces_tx: spaces::Sender,
+        input_tx: input::Sender,
+    ) -> Self {
+        let handler = NotificationCenterInner::new(Instance {
+            events_tx,
+            spaces_tx,
+            input_tx,
+            session_inactive_hint: Cell::new(false),
+        });
 
         // SAFETY: Selector must have signature fn(&self, &NSNotification)
         let register_unsafe =
@@ -413,6 +450,23 @@ impl NotificationCenter {
                     "NSProcessInfoPowerStateDidChangeNotification",
                 )),
                 None,
+            );
+            // Removing an Accessibility entry can post only the Darwin notification.
+            CFNotificationCenter::darwin_notify_center()
+                .expect("Darwin notification center")
+                .add_observer(
+                    Retained::as_ptr(&handler).cast(),
+                    Some(NotificationCenterInner::tcc_changed),
+                    Some(&CFString::from_static_str("com.apple.tcc.access.changed")),
+                    std::ptr::null(),
+                    CFNotificationSuspensionBehavior::DeliverImmediately,
+                );
+            distributed_center.addObserver_selector_name_object_suspensionBehavior(
+                &handler,
+                sel!(recvAccessibilityChanged:),
+                Some(&NSString::from_str("com.apple.accessibility.api")),
+                None,
+                NSNotificationSuspensionBehavior::DeliverImmediately,
             );
             distributed_center.addObserver_selector_name_object_suspensionBehavior(
                 &handler,

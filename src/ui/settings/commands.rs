@@ -1,15 +1,15 @@
-use cgs::Ui;
-use cgs::collection::{EditableList, Table};
-use cgs::controls::{Button, Popup, SheetActions};
-use cgs::input::{
+use cgs::ui::Ui;
+use cgs::ui::collection::{EditableList, Table};
+use cgs::ui::controls::{Button, Popup, SheetActions};
+use cgs::ui::input::{
     Key, KeyRecorder, KeyShortcut, ModifierRecorder, Modifiers, SearchField, TextField,
 };
-use cgs::layout::{HStack, VStack};
-use cgs::menu::{Menu, MenuItem};
-use cgs::settings::{SettingsRow, ShortcutPresentation as Style, ValidationMessage};
-use cgs::text::{Label, SecondaryLabel};
-use cgs::view::NativeView;
-use cgs::window::{Popover, Sheet};
+use cgs::ui::layout::{HStack, VStack};
+use cgs::ui::menu::{Menu, MenuItem};
+use cgs::ui::settings::{SettingsRow, ShortcutPresentation as Style, ValidationMessage};
+use cgs::ui::text::{Label, SecondaryLabel};
+use cgs::ui::view::NativeView;
+use cgs::ui::window::{Popover, Sheet};
 use objc2::Message;
 use rift_protocol::{
     CommandArgument as Arg, Direction, DisplaySelector, LayoutCommand as L, ReactorCommand as R,
@@ -209,7 +209,6 @@ struct Row {
     /// Lowercased title, glyphs and keys, for filtering.
     text: String,
     controls: std::cell::OnceCell<RowControls>,
-    divider_hidden: Cell<bool>,
     first: Cell<bool>,
     starts_action: Cell<bool>,
     last: Cell<bool>,
@@ -218,9 +217,7 @@ impl PartialEq for Row {
     fn eq(&self, other: &Self) -> bool { std::ptr::eq(self, other) }
 }
 struct RowControls {
-    view: Rc<cgs::view::View>,
-    cell: cgs::view::View,
-    divider: Rc<HStack>,
+    presentation: cgs::ui::settings::ShortcutRow,
     name: Rc<Label>,
     chips: Rc<KeyChips>,
     conflicts: Rc<VStack>,
@@ -229,13 +226,16 @@ struct RowControls {
 
 impl RowControls {
     fn present(&self, row: &Row) {
-        self.divider.set_hidden(row.divider_hidden.get());
         self.name.set_text(if row.starts_action.get() {
             template(&row.command).map_or("Custom command", |i| actions()[i].1)
         } else {
             ""
         });
-        self.view.set_card_edges(row.first.get(), row.last.get());
+        self.presentation.set_group_position(
+            row.first.get(),
+            row.last.get(),
+            row.starts_action.get(),
+        );
     }
 }
 
@@ -259,7 +259,7 @@ struct Shortcuts {
     popover: RefCell<Option<Popover>>,
     rows: RefCell<Vec<Rc<Row>>>,
     table: Rc<Table<ShortcutItem>>,
-    advanced: RefCell<Option<Rc<cgs::view::View>>>,
+    advanced: RefCell<Option<Rc<cgs::ui::view::View>>>,
     empty: SecondaryLabel,
     welcome: Rc<VStack>,
     welcome_defaults: Rc<HStack>,
@@ -756,9 +756,7 @@ impl Shortcuts {
             unsafe { presentation.view.ns_view().setMenu(Some(menu.ns_menu())) };
         }
         RowControls {
-            view: presentation.view,
-            cell: presentation.cell,
-            divider: presentation.divider,
+            presentation,
             name,
             conflicts,
             chips,
@@ -904,7 +902,6 @@ impl Shortcuts {
             hotkeys,
             text,
             controls: std::cell::OnceCell::new(),
-            divider_hidden: Cell::new(false),
             first: Cell::new(false),
             starts_action: Cell::new(true),
             last: Cell::new(false),
@@ -1026,7 +1023,6 @@ impl Shortcuts {
                 });
                 row.first.set(visible && empty);
                 row.starts_action.set(starts_action);
-                row.divider_hidden.set(!visible || empty || !starts_action);
                 if visible {
                     previous = Some(row);
                 }
@@ -1071,14 +1067,14 @@ impl Shortcuts {
         let ui = self.ui;
         let actions = actions()
             .iter()
-            .map(|(group, title, command)| cgs::settings::PickerAction {
+            .map(|(group, title, command)| cgs::ui::settings::PickerAction {
                 group: SECTIONS[*group].into(),
                 title: (*title).into(),
                 keywords: search_query(&summary(command, defaults(), &[])),
             })
             .collect();
         let (page, cancelled) = (Rc::downgrade(self), Rc::downgrade(self));
-        let picker = Rc::new(cgs::settings::ActionPicker::new(
+        let picker = Rc::new(cgs::ui::settings::ActionPicker::new(
             &ui,
             actions,
             move |index| {
@@ -1130,7 +1126,7 @@ impl Shortcuts {
             });
             if let Some(control) = parameters(ui, &model, &command, true, set, error.clone()) {
                 params.set_hidden(false);
-                params.add(cgs::settings::ShortcutEditor::option(&ui, control));
+                params.add(cgs::ui::settings::ShortcutEditor::option(&ui, control));
             } else {
                 params.set_hidden(true);
             }
@@ -1185,9 +1181,10 @@ impl Shortcuts {
                 }
             });
         let feedback =
-            cgs::settings::ShortcutEditor::feedback(&ui, parameter_error, message, conflicts);
-        let content =
-            cgs::settings::ShortcutEditor::new(&ui, picker, params, &recorder, feedback, cancel);
+            cgs::ui::settings::ShortcutEditor::feedback(&ui, parameter_error, message, conflicts);
+        let content = cgs::ui::settings::ShortcutEditor::new(
+            &ui, picker, params, &recorder, feedback, cancel,
+        );
         self.close_editor();
         show_sheet(ui, &model, "New Shortcut", content);
     }
@@ -1293,7 +1290,8 @@ pub(super) fn keyboard(ui: Ui, model: &Rc<Model>) -> Page {
                     ShortcutItem::Binding(row) => page.realize(row).map_or_else(
                         || Box::new(Label::new(&ui, "")) as Box<dyn NativeView>,
                         |controls| {
-                            Box::new(controls.cell.ns_view().retain()) as Box<dyn NativeView>
+                            Box::new(controls.presentation.cell.ns_view().retain())
+                                as Box<dyn NativeView>
                         },
                     ),
                     ShortcutItem::Welcome => {
@@ -1447,8 +1445,8 @@ pub(super) fn keyboard(ui: Ui, model: &Rc<Model>) -> Page {
     });
     add.accessibility_label("Add Shortcut…");
     let weak = Rc::downgrade(&page);
-    let view = Rc::new(cgs::tabs::TabSelector::new(&ui, &["Assigned", "All"]).on_change(
-        move |index| {
+    let view = Rc::new(
+        cgs::ui::tabs::TabSelector::new(&ui, &["Assigned", "All"]).on_change(move |index| {
             if let Some(page) = weak.upgrade() {
                 page.all_actions.set(index == 1);
                 if index == 1 {
@@ -1459,8 +1457,8 @@ pub(super) fn keyboard(ui: Ui, model: &Rc<Model>) -> Page {
                     page.filter();
                 }
             }
-        },
-    ));
+        }),
+    );
     view.set_selected(0);
     view.accessibility_label("Shortcut visibility");
     view.tooltip("Show assigned shortcuts or all available actions");
@@ -1507,7 +1505,7 @@ pub(super) fn keyboard(ui: Ui, model: &Rc<Model>) -> Page {
         combinations,
     )));
     let body = Style::body(&ui, table);
-    let mut result = f.finish(cgs::settings::ScrollHeader::new(&ui, filters, body));
+    let mut result = f.finish(cgs::ui::settings::ScrollHeader::new(&ui, filters, body));
     result.header = Some(toolbar);
     timing::finish(phase, "keyboard page shell");
     result

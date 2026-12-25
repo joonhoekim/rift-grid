@@ -169,20 +169,25 @@ pub struct AppWorkspaceRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[setting(custom)]
     pub cell: Option<rift_protocol::CellAt>,
+    /// Optional floating override: `true` floats, `false` tiles, omitted leaves unchanged.
     #[serde(default)]
     #[setting(custom)]
-    pub floating: bool,
+    pub floating: Option<bool>,
     /// Initial normalized position for a floating window. `(0, 0)` is the top-left
     /// and `(1, 1)` is the bottom-right of the available screen area.
     #[setting(custom)]
     pub position: Option<AppRulePosition>,
-    /// Numeric dimensions resize in logical points. Comparison strings match the initial size.
+    /// Resize dimensions (points, screen fraction in `(0, 1]`, or `"50%"`) or initial-size comparisons.
     #[setting(custom)]
     pub size: Option<AppRuleDimensions>,
     /// Focus the window after applying this rule, switching virtual workspaces if needed.
     #[serde(default)]
     #[setting(custom)]
     pub focus: bool,
+    /// Optional: Pause focus-follows-mouse while a matching window is active.
+    #[serde(default, alias = "disable_focus_follows_mouse_when_active")]
+    #[setting(custom)]
+    pub disable_focus_follows_mouse: Option<bool>,
     /// An explicit management override. `false` makes the window invisible to Rift;
     /// `true` overrides normal manageability heuristics for a visible window. When
     /// omitted, the matching rule leaves Rift's normal manageability decision intact.
@@ -215,6 +220,10 @@ pub struct AppWorkspaceRule {
     /// reported by the AX APIs for a window (exact string match).
     #[setting(custom)]
     pub ax_subrole: Option<String>,
+    /// Optional: Match whether macOS reports the window as resizable (`AXSize` settable).
+    #[serde(default, alias = "is_resizeable")]
+    #[setting(custom)]
+    pub is_resizable: Option<bool>,
     /// Required SLS window tags; all bits must be present.
     #[doc(hidden)]
     #[setting(ignore)]
@@ -229,9 +238,40 @@ pub struct AppRulePosition {
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
+pub enum RuleSizeValue {
+    Points(f64),
+    Percent(f64),
+}
+
+impl RuleSizeValue {
+    pub fn resolve(self, screen_extent: f64) -> f64 {
+        match self {
+            Self::Points(points) => points,
+            Self::Percent(percent) => screen_extent * (percent / 100.0),
+        }
+    }
+
+    pub fn is_relative(self) -> bool { matches!(self, Self::Percent(_)) }
+
+    pub fn is_valid(self) -> bool {
+        match self {
+            Self::Points(v) => v.is_finite() && v > 0.0,
+            Self::Percent(p) => p.is_finite() && p > 0.0 && p <= 100.0,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
 pub struct AppRuleSize {
-    pub w: Option<f64>,
-    pub h: Option<f64>,
+    pub w: Option<RuleSizeValue>,
+    pub h: Option<RuleSizeValue>,
+}
+
+impl AppRuleSize {
+    pub fn is_relative(self) -> bool {
+        self.w.is_some_and(RuleSizeValue::is_relative)
+            || self.h.is_some_and(RuleSizeValue::is_relative)
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Copy, Default)]
@@ -241,14 +281,59 @@ pub struct AppRuleDimensions {
     pub h: Option<RuleDimension>,
 }
 
-#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Copy)]
-#[serde(
-    untagged,
-    expecting = "a resize number or a size comparison (=, <, >, <=, >=) with a finite positive threshold"
-)]
+#[derive(Deserialize, Debug, PartialEq, Clone, Copy)]
+#[serde(try_from = "RawRuleDimension")]
 pub enum RuleDimension {
-    Resize(f64),
+    Resize(RuleSizeValue),
     Match(DimensionComparison),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawRuleDimension {
+    Number(f64),
+    Text(String),
+}
+
+impl TryFrom<RawRuleDimension> for RuleDimension {
+    type Error = &'static str;
+
+    fn try_from(raw: RawRuleDimension) -> Result<Self, Self::Error> {
+        match raw {
+            RawRuleDimension::Number(v) if v.is_finite() && v > 0.0 && v <= 1.0 => {
+                Ok(Self::Resize(RuleSizeValue::Percent((v * 1e8).round() / 1e6)))
+            }
+            RawRuleDimension::Number(v) => Ok(Self::Resize(RuleSizeValue::Points(v))),
+            RawRuleDimension::Text(text) => {
+                let s = text.trim();
+                if let Some(raw_pct) = s.strip_suffix('%')
+                    && !s.starts_with(['<', '=', '>'])
+                {
+                    let val = raw_pct
+                        .trim()
+                        .parse::<f64>()
+                        .map(RuleSizeValue::Percent)
+                        .ok()
+                        .filter(|v| v.is_valid())
+                        .ok_or("Size percentage must be a finite number between 0% and 100%")?;
+                    return Ok(Self::Resize(val));
+                }
+                s.parse::<DimensionComparison>().map(Self::Match).map_err(|_| {
+                    "expected a percentage (like \"50%\") or a size comparison (=, <, >, <=, >=) with a finite positive threshold"
+                })
+            }
+        }
+    }
+}
+
+impl Serialize for RuleDimension {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            Self::Resize(RuleSizeValue::Points(v)) => serializer.serialize_f64(v),
+            Self::Resize(RuleSizeValue::Percent(p)) => serializer.serialize_str(&format!("{p}%")),
+            Self::Match(c) => serializer.serialize_str(&c.to_string()),
+        }
+    }
 }
 
 impl AppRuleDimensions {
@@ -257,10 +342,8 @@ impl AppRuleDimensions {
     }
 
     pub fn resize(self) -> Option<AppRuleSize> {
-        let [w, h] = [self.w, self.h].map(|dimension| match dimension {
-            Some(RuleDimension::Resize(value)) => Some(value),
-            _ => None,
-        });
+        let [w, h] =
+            [self.w, self.h].map(|dimension| dimension.and_then(RuleDimension::resize_value));
         w.or(h).map(|_| AppRuleSize { w, h })
     }
 }
@@ -268,6 +351,11 @@ impl AppRuleDimensions {
 impl RuleDimension {
     pub fn comparison(self) -> Option<DimensionComparison> {
         let Self::Match(value) = self else { return None };
+        Some(value)
+    }
+
+    pub fn resize_value(self) -> Option<RuleSizeValue> {
+        let Self::Resize(value) = self else { return None };
         Some(value)
     }
 }
@@ -470,6 +558,7 @@ impl VirtualWorkspaceSettings {
                 field(&rule.title_substring).map(str::to_lowercase),
                 field(&rule.ax_role).map(str::to_owned),
                 field(&rule.ax_subrole).map(str::to_owned),
+                rule.is_resizable,
                 rule.window_tags,
                 comparisons.map(|value| value.map(|c| (c.operator, c.threshold.to_bits()))),
             );
@@ -493,11 +582,12 @@ impl VirtualWorkspaceSettings {
                 && rule.title_substring.is_none()
                 && rule.ax_role.is_none()
                 && rule.ax_subrole.is_none()
+                && rule.is_resizable.is_none()
                 && rule.window_tags.is_none()
                 && comparisons == [None, None]
             {
                 issues.push(format!(
-                    "App rule {} needs at least one matching condition (application, title, Accessibility role, raw window tags, or size)",
+                    "App rule {} needs at least one matching condition (application, title, Accessibility role, resizability, raw window tags, or size)",
                     index
                 ));
             }
@@ -524,7 +614,7 @@ impl VirtualWorkspaceSettings {
                         index
                     ));
                 }
-                if !rule.floating {
+                if rule.manage != Some(false) && rule.floating != Some(true) {
                     issues.push(format!(
                         "App rule {} specifies position, but position only applies when floating = true",
                         index
@@ -540,10 +630,10 @@ impl VirtualWorkspaceSettings {
                     ));
                 }
                 if resize.is_some_and(|resize| {
-                    [resize.w, resize.h].into_iter().flatten().any(|v| !v.is_finite() || v <= 0.0)
+                    [resize.w, resize.h].into_iter().flatten().any(|v| !v.is_valid())
                 }) {
                     issues.push(format!(
-                        "App rule {} size dimensions must be finite positive values",
+                        "App rule {} size dimensions must be finite positive points or percentages between 0% and 100%",
                         index
                     ));
                 }
@@ -571,19 +661,6 @@ impl VirtualWorkspaceSettings {
                 }
             }
 
-            if rule.manage == Some(false)
-                && (rule.workspace.is_some()
-                    || rule.floating
-                    || rule.position.is_some()
-                    || resize.is_some()
-                    || rule.focus)
-            {
-                issues.push(format!(
-                    "App rule {} sets manage = false, so its workspace, floating, position, size, and focus effects are ignored",
-                    index
-                ));
-            }
-
             if rule.title_substring.as_deref() == Some("") {
                 issues.push(format!("App rule {} has empty title_substring", index));
             }
@@ -596,6 +673,26 @@ impl VirtualWorkspaceSettings {
         }
 
         issues
+    }
+
+    pub fn warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for (index, rule) in self.app_rules.iter().enumerate() {
+            let resize = rule.size.unwrap_or_default().resize();
+            if rule.manage == Some(false)
+                && (rule.workspace.is_some()
+                    || rule.floating.is_some()
+                    || rule.position.is_some()
+                    || resize.is_some()
+                    || rule.focus)
+            {
+                warnings.push(format!(
+                    "App rule {} sets manage = false, so its workspace, floating, position, size, and focus effects are ignored",
+                    index
+                ));
+            }
+        }
+        warnings
     }
 }
 
@@ -642,14 +739,15 @@ pub struct Settings {
     )]
     pub animate: bool,
     #[serde(default = "default_animation_duration")]
-    /// Duration of a window animation, in seconds.
-    // #[setting(
-    //     label = "Duration (seconds)",
-    //     group = "general",
-    //     enabled_by = "animate",
-    //     aliases = "animation speed seconds"
-    // )]
-    #[setting(ignore)]
+    /// Settling time for springs or duration of a timing curve. Zero is instant.
+    #[setting(
+        label = "Animation duration",
+        scale = 1000.0,
+        unit = "ms",
+        group = "general",
+        enabled_by = "animate",
+        aliases = "animation speed seconds spring"
+    )]
     pub animation_duration: f64,
     #[serde(default = "default_animation_fps")]
     /// Maximum window animation frame rate. Zero follows the display.
@@ -661,13 +759,13 @@ pub struct Settings {
     )]
     pub animation_fps: f64,
     #[serde(default)]
-    /// The timing curve used for window animations.
+    /// Easing curve for layout transitions (`spring` default; fixed curves include `ease_out_cubic`).
     #[setting(
         label = "Animation easing",
         group = "general",
         choices,
         enabled_by = "animate",
-        aliases = "transition curve"
+        aliases = "transition curve spring motion easing"
     )]
     pub animation_easing: AnimationEasing,
     #[serde(default = "yes")]
@@ -997,9 +1095,27 @@ pub enum WorkspaceDisplayStyle {
     #[default]
     Layout,
     Label,
-    /// Plain text naming only the current workspace on the active display.
+    /// Show only the current workspace on the active display.
     /// Unnamed workspaces use their index.
     Text,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Hash, Clone, Copy, Default, ConfigEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum TextIndicatorStyle {
+    #[default]
+    Plain,
+    #[setting(label = "Rounded badge")]
+    Badge,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone, Copy, Default, ConfigEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum BindingModeStyle {
+    #[default]
+    Text,
+    #[setting(label = "Highlight workspace")]
+    Highlight,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone, ConfigSchema)]
@@ -1034,6 +1150,19 @@ pub struct MenuBarSettings {
     #[setting(label = "Display style", choices, enabled_by = "enabled")]
     pub display_style: WorkspaceDisplayStyle,
     #[serde(default)]
+    /// Show the current workspace label or symbol plain or inside a rounded badge in Text style.
+    #[setting(label = "Text indicator appearance", choices)]
+    pub text_indicator_style: TextIndicatorStyle,
+    #[serde(default)]
+    /// In Text style, show the binding mode name or swap the plain and badge appearance.
+    #[setting(label = "Binding mode appearance", choices)]
+    pub binding_mode_style: BindingModeStyle,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    /// In text style, replace the current workspace name with an SF Symbol.
+    /// Keys are exact workspace names. Missing or unavailable symbols use text.
+    #[setting(ignore)]
+    pub workspace_symbols: BTreeMap<String, String>,
+    #[serde(default)]
     /// Wrap a fullscreen workspace indicator in brackets.
     #[setting(label = "Show fullscreen indicator", enabled_by = "enabled")]
     pub show_fullscreen_indicator: bool,
@@ -1044,6 +1173,20 @@ pub struct MenuBarSettings {
 }
 
 impl MenuBarSettings {
+    /// Resolves the workspace style and the mode name to show beside it.
+    pub fn text_indicator<'a>(&self, binding_mode: &'a str) -> (TextIndicatorStyle, &'a str) {
+        if !self.show_binding_mode || binding_mode.is_empty() {
+            return (self.text_indicator_style, "");
+        }
+        match self.binding_mode_style {
+            BindingModeStyle::Text => (self.text_indicator_style, binding_mode),
+            BindingModeStyle::Highlight => match self.text_indicator_style {
+                TextIndicatorStyle::Plain => (TextIndicatorStyle::Badge, ""),
+                TextIndicatorStyle::Badge => (TextIndicatorStyle::Plain, ""),
+            },
+        }
+    }
+
     pub fn resolved_layout_folder(&self) -> PathBuf {
         let Ok(relative) = self.layout_folder.strip_prefix("~") else {
             return self.layout_folder.clone();
@@ -1064,6 +1207,9 @@ impl Default for MenuBarSettings {
             mode: MenuBarDisplayMode::default(),
             active_label: ActiveWorkspaceLabel::default(),
             display_style: WorkspaceDisplayStyle::default(),
+            text_indicator_style: TextIndicatorStyle::default(),
+            binding_mode_style: BindingModeStyle::default(),
+            workspace_symbols: BTreeMap::new(),
             show_fullscreen_indicator: false,
             layout_folder: default_layout_folder(),
         }
@@ -1112,7 +1258,7 @@ impl Default for StackLineSettings {
     }
 }
 
-fn default_stack_line_thickness() -> f64 { cgs::tabs::TabBar::HEIGHT }
+fn default_stack_line_thickness() -> f64 { cgs::ui::tabs::TabBar::HEIGHT }
 
 impl StackLineSettings {
     /// The native tab bar is unusable below this thickness.
@@ -1712,6 +1858,14 @@ pub struct StackSettings {
     #[serde(default = "default_stack_orientation")]
     #[setting(label = "Orientation", choices)]
     pub default_orientation: StackDefaultOrientation,
+
+    /// Stop directional focus at the edge of a stack instead of escaping to another container or display.
+    #[serde(default)]
+    #[setting(
+        label = "Keep focus inside stack",
+        aliases = "prevent focus escape boundary accordion"
+    )]
+    pub prevent_focus_escape: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Default)]
@@ -1768,6 +1922,7 @@ impl Default for StackSettings {
             base: BaseLayoutSettings::default(),
             stack_offset: default_stack_offset(),
             default_orientation: default_stack_orientation(),
+            prevent_focus_escape: false,
         }
     }
 }
@@ -2059,7 +2214,7 @@ fn default_master_stack_new_window_placement() -> MasterStackNewWindowPlacement 
     MasterStackNewWindowPlacement::Master
 }
 
-fn default_animation_duration() -> f64 { 0.3 }
+fn default_animation_duration() -> f64 { 0.18 }
 
 fn valid_presentation_duration(seconds: f64) -> bool {
     Duration::try_from_secs_f64(seconds)

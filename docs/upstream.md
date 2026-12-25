@@ -37,6 +37,7 @@ New code lives in fork modules; upstream files only call into them.
 | `sys/window_server.rs` | `is_ignored_own_window` keeps home's window, so the pointer stops at it; `window_alpha` (and its test override), which `cell_focus` reads to tell a closing window |
 | `common/config/parse.rs` | `grid_home::add_spotlight_key` once the keymaps are read: `Cmd + Space` opens home while `[settings.grid.home] take_spotlight` is on |
 | `actor/gesture.rs`, `sys/gesture.rs`, `actor/input.rs` (home) | `ActionConfig::pinch_home`, `grid::add_pinch` in `Settings::new`, a `PinchWatch` in `DeviceSession` checked in `frame` before the recognizer's result; `Filter::pinch`, set beside `vertical`, lets Dock pinches (motion 3) into arbitration |
+| `model/app_rules.rs` | `grid` and `cell` in `AppRuleDecision`. Upstream takes each property from the first matching rule that has it; a rule's `workspace`, `grid` and `cell` name one place, so `evaluate_observation` takes the three together |
 | `ui/settings/editors.rs` | `application_picker` and `application_icons` are `pub(super)`, for the Home page's hidden apps |
 | `Cargo.toml` | `objc2-screen-capture-kit`, which upstream dropped with its screenshot previews: the grid's slides capture windows with it |
 | `ui/settings/*` | The Grid, Cells, Focus (`Borders`) and Home categories (`Category`, `CATEGORIES`, `sidebar.rs`'s badge match, the page match in `pages.rs`, one block each in `search.rs`'s `MANUAL` and catalog), their pages in `grid_pages.rs`; `sidebar.rs` takes its order and groups from `grid_sidebar.rs` (subline's sections; `Category`'s order stays upstream's), and `search.rs`'s `grouped` heads results in that order; a grid section each on the Overview page (after the transitions, so its first field stays the one `native_tests.rs` edits), the Mouse & Trackpad page (after the workspace swipes) and the Menu Bar page; in `mod.rs`, `EndEditing` (`settings/editing.rs`), which ends a field's editing on a click elsewhere or when the window loses key, checked in `native_tests.rs` |
@@ -46,15 +47,22 @@ New code lives in fork modules; upstream files only call into them.
 
 `cgs/` is cgs as published on crates.io, used through `[patch.crates-io]` in
 `Cargo.toml` (upstream keeps a `cgs` directory out of the workspace for the
-same). One fork change is in it: the capture memory limits, constants in
-`src/compositor/preview/capture.rs`, can be set with `cgs::set_capture_limits`
-(full-resolution previews need more). The fork's other change, a
-`DesktopSnapshot` that discovers afresh and gives up when the display's size
-changes on the way, is in cgs since 0.5.10. When upstream takes a newer cgs:
+same). It is 0.7.2 with two fork changes:
+
+- The capture memory limits, constants in
+  `src/screencapture/preview/capture.rs`, can be set with
+  `screencapture::preview::set_capture_limits` (full-resolution previews need
+  more).
+- `ShortcutRow::with_controls` (`src/ui/settings/shortcut.rs`), split out of
+  `ShortcutRow::new`, makes a row with any controls in place of the single
+  recorder: the Keyboard page's row shows every key of a command
+  (`ui/settings/key_chips.rs`).
+
+When upstream takes a newer cgs:
 
 1. Replace `cgs/` with the new version from `~/.cargo/registry/src/*/cgs-<ver>`,
-   without its `Cargo.lock`.
-2. Put the change on again (`git log -- cgs`).
+   or from its `.crate` on crates.io, without its `Cargo.lock`.
+2. Put the changes on again (`git log -- cgs`).
 
 ## Where merges conflict most
 
@@ -161,11 +169,6 @@ its next normalization undoes.
   before the setup call instead of after it, in a commit of its own, to send
   upstream as is. If upstream fixes it another way, take upstream's version in
   the merge.
-- On macOS 27, `settings_native --verify` fails on upstream too: switching to
-  Traditional at a 700×420 window widens it to 704. The other checks pass with
-  that size left out.
-  Since upstream 0.8.6 it stops earlier, at "search replaces the sidebar",
-  on upstream as well (checked 2026-11-24 at `d8b83ab`).
 - On macOS 27 the unit tests abort now and then (about one run in five, mostly
   the first after a build) with `Cannot form weak reference to instance of
   class SLSWindowManagementFallbackBridge`, inside SkyLight. Run them again.

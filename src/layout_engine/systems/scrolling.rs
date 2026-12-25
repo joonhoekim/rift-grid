@@ -713,6 +713,7 @@ struct Camera {
     transient_restore: Option<ViewBookmark>,
     fullscreen_restore: Option<ViewBookmark>,
     restored_view: Option<ViewBookmark>,
+    fullscreen_transition: bool,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -1058,6 +1059,11 @@ impl LayoutState {
                 .is_some_and(|bookmark| self.restore(bookmark))
     }
 
+    fn active_column_width(&self) -> Option<f64> {
+        let column = self.arrangement.columns.get(self.arrangement.active_column)?;
+        self.geometry.as_ref()?.column(column.id).map(|c| c.width)
+    }
+
     fn prepare_geometry(
         &mut self,
         settings: &ScrollingLayoutSettings,
@@ -1069,23 +1075,6 @@ impl LayoutState {
     ) {
         let same_constraints =
             self.geometry.as_ref().is_some_and(|g| g.has_constraints(constraints, revision));
-        if let Some(g) = self.geometry.as_mut()
-            && g.screen == screen
-            && g.gaps == *gaps
-            && (same_constraints
-                || (!settings.preserve_window_sizes && g.same_projected_constraints(constraints)))
-        {
-            if !same_constraints {
-                // Edits may introduce a member before the next engine projection.
-                g.constraints.clone_from(constraints);
-            }
-            g.constraint_revision = revision;
-            return;
-        }
-        if self.camera.restored_view.is_none() {
-            self.camera.restored_view = self.bookmark();
-        }
-        let initial = matches!(self.camera.viewport, Viewport::Uninitialized);
         if settings.preserve_window_sizes {
             let tiling = compute_tiling_area(screen, gaps);
             for column in &mut self.arrangement.columns {
@@ -1107,6 +1096,24 @@ impl LayoutState {
                 }
             }
         }
+        if let Some(g) = self.geometry.as_mut()
+            && g.screen == screen
+            && g.gaps == *gaps
+            && (same_constraints
+                || (!settings.preserve_window_sizes && g.same_projected_constraints(constraints)))
+        {
+            if !same_constraints {
+                // Edits may introduce a member before the next engine projection.
+                g.constraints.clone_from(constraints);
+            }
+            g.constraint_revision = revision;
+            return;
+        }
+        let old_active_width = self.active_column_width();
+        if self.camera.restored_view.is_none() {
+            self.camera.restored_view = self.bookmark();
+        }
+        let initial = matches!(self.camera.viewport, Viewport::Uninitialized);
         let mut snapshot = self.geometry.take().map(|g| g.constraints).unwrap_or_default();
         if !same_constraints {
             snapshot.clone_from(constraints);
@@ -1131,6 +1138,15 @@ impl LayoutState {
                 self.reveal(settings);
             }
             self.camera.viewport = Viewport::Static(self.camera.viewport.offset());
+        } else if old_active_width
+            .zip(self.active_column_width())
+            .is_some_and(|(old, new)| (old - new).abs() > f64::EPSILON)
+            && !matches!(self.camera.viewport, Viewport::Gesture(_))
+            && !self.arrangement.columns.get(self.arrangement.active_column).is_some_and(|c| {
+                c.windows().any(|wid| self.arrangement.fullscreen.contains_key(wid))
+            })
+        {
+            self.reveal(settings);
         }
     }
 
@@ -1154,18 +1170,29 @@ impl LayoutState {
     }
 
     fn reconcile_camera_bounds(&mut self) {
-        if let (Viewport::Animation(spring), Some(g)) = (&mut self.camera.viewport, &self.geometry)
-        {
-            let target = spring.target.clamp(g.bounds.0, g.bounds.1);
-            if target != spring.target {
-                let now = Instant::now().max(spring.sampled);
-                let (_, velocity) = spring.position_velocity(now);
-                spring.from = spring.current;
-                spring.velocity = velocity;
-                spring.target = target;
-                spring.started = now;
-                spring.sampled = now;
+        let Some(g) = &self.geometry else { return };
+        match &mut self.camera.viewport {
+            Viewport::Static(offset) | Viewport::Pending { target: offset, .. } => {
+                // A rebase can leave the previous inset on a column that now fills the view.
+                if let [column] = g.columns.as_slice()
+                    && column.width == g.tiling.size.width
+                {
+                    *offset = column.world_x;
+                }
             }
+            Viewport::Animation(spring) => {
+                let target = spring.target.clamp(g.bounds.0, g.bounds.1);
+                if target != spring.target {
+                    let now = Instant::now().max(spring.sampled);
+                    let (_, velocity) = spring.position_velocity(now);
+                    spring.from = spring.current;
+                    spring.velocity = velocity;
+                    spring.target = target;
+                    spring.started = now;
+                    spring.sampled = now;
+                }
+            }
+            Viewport::Uninitialized | Viewport::Gesture(_) => {}
         }
     }
 
@@ -1331,6 +1358,24 @@ impl ScrollingLayoutSystem {
         )
     }
 
+    pub(in crate::layout_engine) fn insert_with_constraints(
+        &mut self,
+        layout: LayoutId,
+        wid: WindowId,
+        constraints: &HashMap<WindowId, WindowLayoutConstraints>,
+        revision: Option<u64>,
+    ) {
+        if let Some(state) = self.layouts.get_mut(layout)
+            && state.arrangement.locate(wid).is_none()
+            && let Some(g) = state.geometry.as_mut()
+            && !g.has_constraints(constraints, revision)
+        {
+            g.constraints.clone_from(constraints);
+            g.constraint_revision = revision;
+        }
+        self.insert(layout, wid);
+    }
+
     fn insert(&mut self, layout: LayoutId, wid: WindowId) {
         let Some(state) = self.layouts.get_mut(layout) else {
             return;
@@ -1476,11 +1521,16 @@ impl ScrollingLayoutSystem {
     }
 
     pub(crate) fn finish_viewport(&mut self, layout: LayoutId) {
-        if let Some(state) = self.layouts.get_mut(layout)
-            && state.geometry.is_some()
-        {
-            state.camera.viewport.finish();
+        if let Some(state) = self.layouts.get_mut(layout) {
+            state.camera.fullscreen_transition = false;
+            if state.geometry.is_some() {
+                state.camera.viewport.finish();
+            }
         }
+    }
+
+    pub(crate) fn has_fullscreen_transition(&self, layout: LayoutId) -> bool {
+        self.layouts.get(layout).is_some_and(|state| state.camera.fullscreen_transition)
     }
 
     pub(crate) fn presentation(
@@ -1512,6 +1562,7 @@ impl ScrollingLayoutSystem {
 
     pub(crate) fn commit_presented_viewport(&mut self, layout: LayoutId, p: &PresentedViewport) {
         if let Some(state) = self.layouts.get_mut(layout) {
+            state.camera.fullscreen_transition = false;
             state.camera.viewport = if p.gesturing {
                 Viewport::Gesture(p.offset)
             } else if p.offset != p.target {
@@ -1563,6 +1614,7 @@ impl ScrollingLayoutSystem {
         }
         let state = &mut self.layouts[layout];
         state.camera.transient_restore = None;
+        state.camera.fullscreen_transition = false;
         if matches!(state.camera.viewport, Viewport::Gesture(_)) {
             return false;
         }
@@ -1840,6 +1892,7 @@ impl ScrollingLayoutSystem {
                 state.camera.viewport.set_target(column.world_x);
             }
         }
+        state.camera.fullscreen_transition = true;
         vec![wid]
     }
 }
@@ -2129,6 +2182,7 @@ impl LayoutSystem for ScrollingLayoutSystem {
                 if state.arrangement.fullscreen.remove(&window).is_none() {
                     return EditResult::Unchanged;
                 }
+                state.camera.fullscreen_transition = true;
                 let active = state.arrangement.active_column;
                 if state.camera.fullscreen_restore.is_some()
                     && state.restore_fullscreen_view()
@@ -2732,6 +2786,80 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn minimizing_nonselected_neighbor_fits_the_remaining_full_width_column() {
+        for settled in [true, false] {
+            let mut f = Fixture::new(2);
+            let mut settings = f.system.settings.clone();
+            settings.animate = Some(false);
+            settings.column_width_ratio = 0.85;
+            settings.max_column_width_ratio = 1.0;
+            settings.expand_single_column = true;
+            f.system.update_settings(&settings);
+            f.select(2);
+            if settled {
+                f.system.finish_viewport(f.layout);
+            }
+            assert_eq!(
+                f.frame(2),
+                CGRect::new(CGPoint::new(150.0, 0.0), CGSize::new(850.0, 800.0))
+            );
+
+            let left_slot = f.system.window_slot(f.layout, wid(1));
+            assert!(f.system.set_window_participation(wid(1), false));
+            assert_eq!(f.selected(), Some(wid(2)));
+            if !settled {
+                // A pending move retains its rebased start until it is finished.
+                let (camera, _) = f.system.presentation(f.layout).unwrap();
+                assert_eq!(camera.offset(), -850.0);
+                f.system.finish_viewport(f.layout);
+            }
+            assert_eq!(
+                presented_frames(&f.system, f.layout).collect::<Vec<_>>(),
+                vec![(wid(2), f.screen)],
+                "viewport was settled before suspension: {settled}"
+            );
+
+            assert!(f.system.set_window_participation(wid(1), true));
+            assert_eq!(f.system.window_slot(f.layout, wid(1)), left_slot);
+            assert_eq!(f.selected(), Some(wid(2)));
+            assert_eq!(f.frame(1).size.width, 850.0);
+            assert_eq!(f.frame(2).size.width, 850.0);
+        }
+    }
+
+    #[test]
+    fn removing_a_width_constraint_fits_the_expanded_column_inside_outer_gaps() {
+        let mut f = Fixture::new(1);
+        let mut settings = f.system.settings.clone();
+        settings.expand_single_column = true;
+        settings.focus_navigation_style = ScrollingFocusNavigationStyle::Anchored;
+        settings.alignment = ScrollingAlignment::Center;
+        f.system.update_settings(&settings);
+        f.screen.origin = CGPoint::new(100.0, 50.0);
+        f.gaps.outer.left = 20.0;
+        f.gaps.outer.right = 30.0;
+        f.constraints.insert(wid(1), WindowLayoutConstraints {
+            is_resizable: true,
+            max_width: 600.0,
+            ..Default::default()
+        });
+        f.prepare();
+        f.system.center_selected_column(f.layout);
+        f.system.finish_viewport(f.layout);
+        assert_eq!(
+            f.frame(1),
+            CGRect::new(CGPoint::new(295.0, 50.0), CGSize::new(600.0, 800.0))
+        );
+
+        f.constraints.clear();
+        f.prepare();
+        assert_eq!(f.selected(), Some(wid(1)));
+        assert_eq!(presented_frames(&f.system, f.layout).collect::<Vec<_>>(), vec![
+            (wid(1), compute_tiling_area(f.screen, &f.gaps))
+        ]);
+    }
+
+    #[test]
     fn removing_selected_column_skips_suspended_neighbor() {
         let mut f = Fixture::new(3);
         f.select(3);
@@ -2835,5 +2963,21 @@ pub(crate) mod tests {
         );
         system.update(WindowChange::Add(layout, wid(3), None));
         assert_ne!(system.container_tree(layout).children[1].node_id, 42);
+    }
+
+    #[test]
+    fn active_column_growth_from_constraints_keeps_right_edge_in_view() {
+        let mut f = Fixture::new(2);
+        f.select(2);
+        f.system.finish_viewport(f.layout);
+        f.constraints.insert(wid(2), WindowLayoutConstraints {
+            is_resizable: true,
+            min_width: 750.0,
+            ..Default::default()
+        });
+        f.prepare();
+        let frame = f.frame(2);
+        assert_eq!(frame.size.width, 750.0);
+        assert_eq!(frame.max().x, f.screen.max().x);
     }
 }

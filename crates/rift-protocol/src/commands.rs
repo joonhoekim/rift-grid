@@ -267,6 +267,12 @@ pub enum ReactorCommand {
     SwitchSpace(Direction),
     #[command(skip)]
     ToggleSpaceActivated,
+    /// Cycle through tiled, stacked and floating windows by app name and window ID.
+    #[command(group = 1, label = "Cycle workspace windows", order = 56)]
+    CycleWorkspaceWindows {
+        #[serde(default)]
+        backwards: bool,
+    },
     #[command(
         group = 1,
         label = "Focus specific window",
@@ -359,6 +365,7 @@ pub enum ConfigCommand {
 #[serde(rename_all = "snake_case")]
 pub enum AnimationEasing {
     #[default]
+    Spring,
     EaseInOut,
     Linear,
     EaseInSine,

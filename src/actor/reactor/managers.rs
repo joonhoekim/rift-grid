@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use objc2_core_foundation::CGRect;
 use rift_protocol::StackInfo;
@@ -18,6 +19,7 @@ use crate::common::config::{DragDropSettings, LayoutMode};
 use crate::layout_engine::LayoutEngine;
 use crate::layout_engine::engine::GroupContainerInfo;
 use crate::model::broadcast::{BroadcastEvent, BroadcastSender, protocol_workspace_id};
+use crate::model::virtual_workspace::VirtualWorkspaceId;
 use crate::sys::geometry::Round;
 use crate::sys::screen::SpaceId;
 
@@ -119,16 +121,32 @@ pub struct WindowInventoryManager {
     pub pending: HashSet<pid_t>,
 }
 
+const AUTO_SWITCH_ROLLBACK_WINDOW: Duration = Duration::from_millis(350);
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AutoSwitchRollback {
+    pub switched_space: SpaceId,
+    pub from_workspace: VirtualWorkspaceId,
+    pub to_workspace: VirtualWorkspaceId,
+    pub previous_workspace: Option<VirtualWorkspaceId>,
+    pub departing_window: WindowId,
+    pub departing_space: SpaceId,
+    pub at: Instant,
+}
+
 /// Manages workspace switching state
+#[derive(Default)]
 pub struct WorkspaceSwitchManager {
     pub active_workspace_switch: Option<SpaceId>,
     pub pending_workspace_switch_origin: Option<WorkspaceSwitchOrigin>,
+    auto_rollback: Option<AutoSwitchRollback>,
 }
 
 impl WorkspaceSwitchManager {
     pub fn start_workspace_switch(&mut self, space: SpaceId, origin: WorkspaceSwitchOrigin) {
         self.active_workspace_switch = Some(space);
         self.pending_workspace_switch_origin = Some(origin);
+        self.auto_rollback = None;
     }
 
     pub fn manual_switch_in_progress(&self) -> bool {
@@ -137,6 +155,34 @@ impl WorkspaceSwitchManager {
 
     pub fn mark_workspace_switch_inactive(&mut self) {
         self.pending_workspace_switch_origin = None;
+    }
+
+    pub(super) fn record_auto_rollback(&mut self, rollback: AutoSwitchRollback) {
+        self.auto_rollback = Some(rollback);
+    }
+
+    pub(super) fn clear_auto_rollback(&mut self) { self.auto_rollback = None; }
+
+    pub(super) fn take_matching_rollback(
+        &mut self,
+        window: Option<WindowId>,
+        pid: Option<pid_t>,
+    ) -> Option<AutoSwitchRollback> {
+        let record = self.auto_rollback?;
+        if record.at.elapsed() > AUTO_SWITCH_ROLLBACK_WINDOW {
+            self.auto_rollback = None;
+            return None;
+        }
+        let matches = window.is_some_and(|wid| wid == record.departing_window)
+            || pid.is_some_and(|pid| pid == record.departing_window.pid);
+        matches.then(|| self.auto_rollback.take()).flatten()
+    }
+
+    #[cfg(test)]
+    pub(super) fn expire_auto_rollback(&mut self) {
+        if let Some(record) = self.auto_rollback.as_mut() {
+            record.at -= AUTO_SWITCH_ROLLBACK_WINDOW + Duration::from_millis(50);
+        }
     }
 }
 
@@ -182,6 +228,9 @@ impl Reactor {
                 space_id: space,
                 frame: g.frame,
                 horizontal: g.container_kind != crate::layout_engine::LayoutKind::VerticalStack,
+                focused: self
+                    .main_window()
+                    .is_some_and(|id| g.window_ids.get(g.selected_index) == Some(&id)),
                 selected_index: g.selected_index,
                 tabs: g
                     .window_ids
@@ -417,20 +466,32 @@ impl Reactor {
                 }
             }
         }
+        let mut occluded = Vec::new();
         for update in inline.iter_mut().flatten().chain(&mut rest) {
             if update.frames.is_empty() {
                 continue;
             }
-            let changed = AnimationManager::apply_layout(
+            let changed = AnimationManager::apply_layout_with_occluded(
                 self,
                 update.space,
                 &update.frames[update.placed..],
                 update.presentation,
                 skip_wid,
                 update.bounds,
+                &mut occluded,
             );
             any_frame_changed |= changed;
             update.change.layout_changed |= changed && update.presentation != Presentation::Force;
+        }
+        // Raising a window hidden behind the focused one would flash it in front.
+        if !occluded.is_empty()
+            && let Some(focus) = &mut changes.focus
+            && let Some((focused, _)) = focus.focus_window
+        {
+            for batch in &mut focus.raise_windows {
+                batch.retain(|wid| !occluded.contains(&(focused, *wid)));
+            }
+            focus.raise_windows.retain(|batch| !batch.is_empty());
         }
 
         let active_space = publish_stacks.then(|| self.workspace_command_space()).flatten();
@@ -518,15 +579,13 @@ impl Reactor {
             }
             if let Some(window) = changes.focus_warp
                 && changes.display_warp.is_none()
-                && self.layout_manager.layout_engine.active_layout_mode_at(space)
-                    == LayoutMode::Scrolling
+                && let Some((target, warp)) =
+                    changes.focus.as_mut().and_then(|plan| plan.focus_window.as_mut())
+                && *target == window
                 && let Some((_, frame)) = layout.iter().find(|(wid, _)| *wid == window)
             {
                 changes.focus_warp = None;
-                if self.screen_for_point(frame.mid()).is_some()
-                    && let Some((_, warp)) =
-                        changes.focus.as_mut().and_then(|plan| plan.focus_window.as_mut())
-                {
+                if self.screen_for_point(frame.mid()).is_some() {
                     *warp = Some(frame.mid());
                 }
             }

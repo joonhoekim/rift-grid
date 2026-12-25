@@ -4,6 +4,7 @@ use super::super::*;
 use crate::actor::wm_controller::{WmCmd, WmCommand};
 use crate::common::config::LayoutMode;
 use crate::layout_engine::LayoutCommand;
+use crate::layout_engine::systems::LayoutSystem;
 use crate::model::space_activation::ToggleSpaceContext;
 
 impl Reactor {
@@ -166,6 +167,11 @@ impl Reactor {
             self.workspace_switch_manager.mark_workspace_switch_inactive();
         }
 
+        if let Some(space) = response.focus_empty_space {
+            self.focus_empty_display(changes, space, self.config.settings.mouse_follows_focus);
+            return true;
+        }
+
         if is_virtual_workspace_command && !response.changed && response.workspace_space.is_none() {
             if is_workspace_switch {
                 self.workspace_switch_manager.mark_workspace_switch_inactive();
@@ -210,6 +216,13 @@ impl Reactor {
         let focus_space = response
             .focus_window
             .and_then(|window| self.assigned_space_for_window_id(window));
+        if is_focus_command
+            && let Some(space) = focus_space
+            && Some(space) != command_space
+            && self.is_space_active(space)
+        {
+            self.activate_display_context(changes, space);
+        }
         if is_focus_command {
             if let Some(space) = response.layout_space {
                 changes.arrange(Some(space), Presentation::Animated).layout_changed = true;
@@ -285,6 +298,9 @@ impl Reactor {
             "configuration reload rejected: {}",
             issues.join("; ")
         );
+        for warning in new_config.warnings() {
+            warn!("{warning}");
+        }
         let migration = self
             .layout_manager
             .layout_engine
@@ -298,6 +314,8 @@ impl Reactor {
         }
         let rules_changed =
             self.config.virtual_workspaces.app_rules != new_config.virtual_workspaces.app_rules;
+        changes.refresh_ffm |=
+            self.config.settings.focus_follows_mouse != new_config.settings.focus_follows_mouse;
         self.config = new_config;
         self.layout_manager
             .layout_engine
@@ -343,6 +361,76 @@ impl Reactor {
         }
     }
 
+    pub(in crate::actor::reactor) fn cycle_workspace_windows(
+        &mut self,
+        changes: &mut Changes,
+        backwards: bool,
+    ) {
+        if self.is_in_drag() {
+            return;
+        }
+        let Some(space) = self.workspace_command_space() else {
+            return;
+        };
+        let engine = &self.layout_manager.layout_engine;
+        let Some((workspace, layout)) = engine.workspaces().active_layout_for_space(space) else {
+            return;
+        };
+        let layout_system = &engine.workspaces()[workspace].layout_system;
+
+        let mut windows: Vec<_> = self
+            .windows
+            .workspace_windows(workspace)
+            .into_iter()
+            .filter(|&window| {
+                self.layout_focus_space(window) == Some(space)
+                    && self.windows.native_space(window).is_none_or(|native| native == space)
+                    && (engine.is_window_floating(window)
+                        || layout_system.contains_window(layout, window))
+            })
+            .filter_map(|window| {
+                Some((
+                    self.apps.get(&window.pid)?.info.localized_name.as_deref(),
+                    window,
+                ))
+            })
+            .collect();
+        if windows.is_empty() {
+            return;
+        }
+
+        windows.sort_by(|&(a, _), &(b, _)| {
+            a.unwrap_or("")
+                .bytes()
+                .map(|byte| byte.to_ascii_lowercase())
+                .cmp(b.unwrap_or("").bytes().map(|byte| byte.to_ascii_lowercase()))
+                .then_with(|| a.cmp(&b))
+        });
+
+        // WindowServer can lag behind repeated keypresses.
+        let focused = engine.focused_window().or_else(|| self.main_window());
+        let len = windows.len();
+        let next = match windows.iter().position(|&(_, window)| Some(window) == focused) {
+            Some(index) if backwards => (index + len - 1) % len,
+            Some(index) => (index + 1) % len,
+            None if backwards => len - 1,
+            None => 0,
+        };
+        let target = windows[next].1;
+        if Some(target) == focused {
+            return;
+        }
+
+        let target_is_floating = engine.is_window_floating(target);
+        self.workspace_switch_manager.mark_workspace_switch_inactive();
+        self.cancel_focus();
+        self.reconcile_layout_event(changes, LayoutEvent::WindowFocused(space, target));
+        if !target_is_floating && self.layout_manager.layout_engine.focus_changes_geometry(space) {
+            changes.arrange(Some(space), Presentation::Animated).layout_changed = true;
+        }
+        self.stage_layout_focus(changes, Vec::new(), target, Quiet::No);
+    }
+
     pub(in crate::actor::reactor) fn focus_window(
         &mut self,
         changes: &mut Changes,
@@ -374,6 +462,32 @@ impl Reactor {
         self.stage_focus(changes, window);
     }
 
+    pub(in crate::actor::reactor) fn focus_empty_display(
+        &mut self,
+        changes: &mut Changes,
+        space: SpaceId,
+        warp_mouse: bool,
+    ) {
+        if !self.is_space_active(space) {
+            return;
+        }
+        let Some(center) = self.space_state.screen_by_space(space).map(|screen| screen.frame.mid())
+        else {
+            return;
+        };
+        self.activate_display_context(changes, space);
+        self.cancel_focus();
+        // Clear focus immediately even if macOS declines desktop focus, so returning
+        // to the previous window still counts as a focus change.
+        self.layout_manager
+            .layout_engine
+            .commit_workspace_focus(&mut self.windows, space, None);
+        changes.desktop_focus = Some(space);
+        if warp_mouse {
+            changes.mouse_warp = Some(center);
+        }
+    }
+
     pub(in crate::actor::reactor) fn focus_display(
         &mut self,
         changes: &mut Changes,
@@ -384,31 +498,33 @@ impl Reactor {
             return;
         };
         let center = screen.frame.mid();
-        let space = screen.space;
-        let mut warp = center;
-        if let Some(space) = space {
-            if !self.is_space_active(space) {
-                return;
-            }
-            self.activate_display_context(changes, space);
-            let target = self.last_focused_window_in_space(space).or_else(|| {
-                self.layout_manager
-                    .layout_engine
-                    .workspaces()
-                    .windows_in_active_workspace(&self.windows, space)
-                    .into_iter()
-                    .next()
-            });
-            self.cancel_focus();
-            if let Some(window) = target {
-                if !move_mouse {
-                    warp = self.windows.window(window).map_or(center, |w| w.frame_monotonic.mid());
-                }
-                self.focus_window_in_space(changes, space, window);
-            } else {
-                changes.desktop_focus = Some(space);
-            }
+        let Some(space) = screen.space else {
+            changes.mouse_warp = Some(center);
+            return;
+        };
+        if !self.is_space_active(space) {
+            return;
         }
-        changes.mouse_warp = Some(warp);
+        let target = self.last_focused_window_in_space(space).or_else(|| {
+            self.layout_manager
+                .layout_engine
+                .workspaces()
+                .windows_in_active_workspace(&self.windows, space)
+                .into_iter()
+                .next()
+        });
+        if let Some(window) = target {
+            self.activate_display_context(changes, space);
+            self.cancel_focus();
+            let warp = if move_mouse {
+                center
+            } else {
+                self.windows.window(window).map_or(center, |w| w.frame_monotonic.mid())
+            };
+            self.focus_window_in_space(changes, space, window);
+            changes.mouse_warp = Some(warp);
+        } else {
+            self.focus_empty_display(changes, space, true);
+        }
     }
 }

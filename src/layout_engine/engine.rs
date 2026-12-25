@@ -146,6 +146,9 @@ pub struct EventResponse {
     /// Space edited by a command whose target may differ from the command display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_space: Option<SpaceId>,
+    /// Directional focus reached a display whose active workspace has no windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_empty_space: Option<SpaceId>,
 }
 
 #[must_use]
@@ -185,6 +188,29 @@ impl LayoutConstraints {
         {
             constraints.locked_width = width;
             self.revision += 1;
+        }
+    }
+
+    fn add_window(
+        &self,
+        system: &mut LayoutSystemKind,
+        layout: LayoutId,
+        window: WindowId,
+        direction: Option<Direction>,
+    ) {
+        match system {
+            LayoutSystemKind::Bsp(bsp) if direction.is_none() => {
+                bsp.insert_with_constraints(layout, window, &self.windows);
+            }
+            LayoutSystemKind::Scrolling(scrolling) => {
+                scrolling.insert_with_constraints(
+                    layout,
+                    window,
+                    &self.windows,
+                    Some(self.revision),
+                );
+            }
+            _ => system.update(WindowChange::Add(layout, window, direction)),
         }
     }
 
@@ -464,7 +490,7 @@ impl LayoutEngine {
         let mut tree = self.workspaces[workspace].layout_system.preview_clone()?;
         let before = tree.window_slot(layout, source);
         if before.is_none() {
-            tree.update(WindowChange::Add(layout, source, None));
+            self.window_layout_constraints.add_window(&mut tree, layout, source, None);
         }
         let changed = tree.edit(layout, LayoutEdit::Drop { source, target, action }).changed();
         changed.then_some((tree, before))
@@ -826,6 +852,17 @@ impl LayoutEngine {
             .collect()
     }
 
+    pub(crate) fn has_other_active_floating_window(
+        &self,
+        window_store: &WindowStore,
+        space: SpaceId,
+        wid: WindowId,
+    ) -> bool {
+        self.floating.active_windows(space).any(|window| {
+            window != wid && self.is_active_workspace_window(window_store, space, window)
+        })
+    }
+
     fn preferred_focus_for_workspace(
         &self,
         window_store: &WindowStore,
@@ -1130,9 +1167,22 @@ impl LayoutEngine {
             };
         }
 
+        let stack_boundary = self.layout_settings.stack.prevent_focus_escape
+            && self.workspaces[ws_id].layout_system.focused_stack_orientation(layout)
+                == Some(direction.orientation());
+        let stack_members = stack_boundary
+            .then(|| {
+                previous.map(|w| {
+                    self.workspaces[ws_id].layout_system.windows(layout, WindowQuery::Stack(w))
+                })
+            })
+            .flatten();
+
         let system = &mut self.workspaces[ws_id].layout_system;
         let focus = system.focus(layout, Focus::Direction(direction));
-        if let Some(window) = self.filter_active_workspace_window(window_store, space, focus.window)
+        if let Some(window) = self
+            .filter_active_workspace_window(window_store, space, focus.window)
+            .filter(|w| stack_members.as_ref().is_none_or(|m| m.contains(w)))
         {
             let raise = self.filter_active_workspace_windows(window_store, space, focus.raise);
             return commit(self, window_store, current, window, raise);
@@ -1140,11 +1190,12 @@ impl LayoutEngine {
         if let Some(window) = previous {
             self.workspaces[ws_id].layout_system.focus(layout, Focus::Select(window));
         }
-        if matches!(direction, Direction::Left | Direction::Right)
-            && matches!(
-                self.workspaces[ws_id].layout_system,
-                LayoutSystemKind::Scrolling(_)
-            )
+        if stack_boundary
+            || (matches!(direction, Direction::Left | Direction::Right)
+                && matches!(
+                    self.workspaces[ws_id].layout_system,
+                    LayoutSystemKind::Scrolling(_)
+                ))
         {
             return EventResponse::default();
         }
@@ -1165,6 +1216,12 @@ impl LayoutEngine {
             {
                 self.workspaces[ws].layout_system.focus(layout, Focus::Select(window));
                 return commit(self, window_store, target, window, raise);
+            }
+            if self.active_floating_windows_in_workspace(window_store, destination).is_empty() {
+                return EventResponse {
+                    focus_empty_space: Some(destination),
+                    ..Default::default()
+                };
             }
         }
 
@@ -1437,6 +1494,7 @@ impl LayoutEngine {
         for window in original.difference(&desired) {
             system.update(WindowChange::Remove(*window));
         }
+        state.ensure_active(size, &mut system);
         for layout in state.all_layouts() {
             for &window in &ordered {
                 if !system.contains_window(layout, window) {
@@ -1448,7 +1506,6 @@ impl LayoutEngine {
         for &window in &ordered {
             system.set_window_participation(window, !windows.is_temporarily_unavailable(window));
         }
-        state.ensure_active(size, &mut system);
         if let Some(focused) = self.focused_window.filter(|window| desired.contains(window))
             && let Some(layout) = state.active()
         {
@@ -1613,15 +1670,7 @@ impl LayoutEngine {
                     }
                     self.insertion_cursor = Some((space, assigned_workspace, layout, wid));
                 }
-                if let LayoutSystemKind::Bsp(bsp) = system {
-                    bsp.insert_with_constraints(
-                        layout,
-                        wid,
-                        &self.window_layout_constraints.windows,
-                    );
-                } else {
-                    system.update(WindowChange::Add(layout, wid, None));
-                }
+                self.window_layout_constraints.add_window(system, layout, wid, None);
                 inserted = true;
             }
         } else {
@@ -1865,8 +1914,10 @@ impl LayoutEngine {
             self.floating.remove_floating(window);
         }
 
-        app_rule_outcome.frame =
-            effects.floating_placement(window, space).map(AppRuleFrame::Place).or_else(|| {
+        app_rule_outcome.frame = effects
+            .floating_placement(window, space, was_floating)
+            .map(AppRuleFrame::Place)
+            .or_else(|| {
                 effects.tiled_resize(window, space, was_floating).map(AppRuleFrame::Resize)
             });
 
@@ -2018,6 +2069,7 @@ impl LayoutEngine {
                                 window_title: info.title.as_deref(),
                                 ax_role: info.ax_role.as_deref(),
                                 ax_subrole: info.ax_subrole.as_deref(),
+                                is_resizable: Some(info.is_resizable),
                                 window_tags: None,
                                 initial_size: None,
                             },
@@ -2247,7 +2299,8 @@ impl LayoutEngine {
                     self.floating.set_last_focus(Some(wid));
                 } else if let Some((ws_id, layout)) = self.workspaces.active_layout_for_space(space)
                 {
-                    if !self.workspaces[ws_id].layout_system.contains_window(layout, wid) {
+                    let system = &mut self.workspaces[ws_id].layout_system;
+                    if !system.contains_window(layout, wid) {
                         warn!(
                             "WindowFocused ignored: wid={:?} not in active layout for space {:?}",
                             wid, space
@@ -2255,26 +2308,29 @@ impl LayoutEngine {
                         return EventResponse::default();
                     }
                     let preserve_selection = self.focused_window == Some(wid)
-                        && self.workspaces[ws_id]
-                            .layout_system
-                            .selection_contains_window(layout, wid);
+                        && system.selection_contains_window(layout, wid);
                     self.focused_window = Some(wid);
                     self.grid.recent.focused(wid);
-                    let selection_changed =
-                        self.workspaces[ws_id].layout_system.selected_window(layout) != Some(wid);
-                    if !preserve_selection {
-                        let _ = self.workspaces[ws_id]
-                            .layout_system
-                            .focus(layout, Focus::Select(wid))
-                            .handled;
-                    }
+                    let changed = match system {
+                        LayoutSystemKind::Bsp(bsp) => {
+                            !preserve_selection
+                                && bsp.select_leaf_member(layout, wid).unwrap_or(false)
+                        }
+                        _ => {
+                            let selection_changed = system.selected_window(layout) != Some(wid);
+                            if !preserve_selection {
+                                let _ = system.focus(layout, Focus::Select(wid)).handled;
+                            }
+                            selection_changed
+                                && matches!(
+                                    system,
+                                    LayoutSystemKind::Scrolling(_) | LayoutSystemKind::Floating(_)
+                                )
+                        }
+                    };
                     self.workspaces.set_last_focused_window(space, ws_id, Some(wid));
                     return EventResponse {
-                        changed: selection_changed
-                            && matches!(
-                                self.active_layout_mode_at(space),
-                                LayoutMode::Scrolling | LayoutMode::Floating
-                            ),
+                        changed,
                         ..EventResponse::default()
                     };
                 } else {
@@ -3502,6 +3558,7 @@ impl LayoutEngine {
                 ax_subrole: context
                     .ax_subrole
                     .or_else(|| window.and_then(|info| info.ax_subrole.as_deref())),
+                is_resizable: context.is_resizable.or_else(|| window.map(|info| info.is_resizable)),
                 ..context
             };
             self.app_rules.evaluate_observation(context, reapply_workspace_rule, || {
@@ -3514,6 +3571,12 @@ impl LayoutEngine {
             if let Some(window) = window_store.window_mut(window_id) {
                 window.manage_override = decision.as_ref().and_then(|rule| rule.manage);
             }
+            window_store.replace_rule_suppresses_ffm(
+                window_id,
+                decision
+                    .as_ref()
+                    .is_some_and(|rule| rule.disable_focus_follows_mouse == Some(true)),
+            );
             return Ok(None);
         }
         let workspace_context = workspace_context.into();
@@ -3863,11 +3926,12 @@ impl LayoutEngine {
             if let WindowRelocation::Drop(Some(edited)) = policy {
                 self.workspaces[destination].layout_system = edited;
             } else if let Some(layout) = target_layout {
-                self.workspaces[destination].layout_system.update(WindowChange::Add(
+                self.window_layout_constraints.add_window(
+                    &mut self.workspaces[destination].layout_system,
                     layout,
                     window,
                     directional,
-                ));
+                );
             }
         }
 
@@ -4029,6 +4093,11 @@ mod tests {
 
     #[test]
     fn bsp_admissions_advance_insertion_while_native_focus_stays_put() {
+        assert_bsp_admission_frames(CGSize::new(1920.0, 1080.0), CGSize::new(960.0, 1080.0));
+        assert_bsp_admission_frames(CGSize::new(1080.0, 1920.0), CGSize::new(1080.0, 960.0));
+    }
+
+    fn assert_bsp_admission_frames(size: CGSize, first_tile: CGSize) {
         let settings = LayoutSettings {
             mode: LayoutMode::Bsp,
             ..Default::default()
@@ -4036,13 +4105,11 @@ mod tests {
         let mut engine = LayoutEngine::new(&VirtualWorkspaceSettings::default(), &settings);
         let mut store = WindowStore::default();
         let space = SpaceId::new(91);
-        let size = CGSize::new(1200.0, 800.0);
         let screen = CGRect::new(CGPoint::ZERO, size);
         let gaps = &settings.gaps;
         let _ = engine.handle_event(&mut store, LayoutEvent::SpaceExposed(space, size));
         let owner = engine.workspaces.active_workspace(space).unwrap();
         let focused = WindowId::new(1, 1);
-        let mut focused_frame = None;
         for index in 1..=4 {
             let window = WindowId::new(1, index);
             store.insert_window(window, live_window(size));
@@ -4057,7 +4124,7 @@ mod tests {
                     .find(|(wid, _)| *wid == focused)
                     .unwrap()
                     .1;
-                assert_eq!(*focused_frame.get_or_insert(frame), frame);
+                assert_eq!(frame, CGRect::new(CGPoint::ZERO, first_tile));
             }
         }
         assert_eq!(engine.focused_window(), Some(focused));
@@ -4681,5 +4748,154 @@ mod tests {
         // Leaving the layout for good still isn't the window's end.
         let _ = engine.handle_event(&mut window_store, LayoutEvent::WindowRemoved(fixed));
         assert!(engine.window_layout_constraints.windows.contains_key(&fixed));
+    }
+
+    #[test]
+    fn stack_prevent_focus_escape_stops_at_stack_boundaries() {
+        let mut settings = LayoutSettings::default();
+        settings.mode = LayoutMode::Stack;
+        settings.stack.default_orientation =
+            crate::common::config::StackDefaultOrientation::Vertical;
+        settings.stack.prevent_focus_escape = true;
+
+        let mut engine = LayoutEngine::new(&VirtualWorkspaceSettings::default(), &settings);
+        let mut store = WindowStore::default();
+        let (top, bottom, right) = (SpaceId::new(101), SpaceId::new(102), SpaceId::new(103));
+        let frames = HashMap::from_iter([
+            (
+                top,
+                CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1000.0, 800.0)),
+            ),
+            (
+                bottom,
+                CGRect::new(CGPoint::new(0.0, 800.0), CGSize::new(1000.0, 800.0)),
+            ),
+            (
+                right,
+                CGRect::new(CGPoint::new(1000.0, 0.0), CGSize::new(1000.0, 800.0)),
+            ),
+        ]);
+        let spaces = [top, bottom, right];
+        for (&space, &frame) in &frames {
+            let _ = engine.handle_event(&mut store, LayoutEvent::SpaceExposed(space, frame.size));
+        }
+
+        let (w1, w2, floating) = (WindowId::new(1, 1), WindowId::new(1, 2), WindowId::new(1, 3));
+        let (bottom_win, right_win) = (WindowId::new(2, 1), WindowId::new(3, 1));
+        for (space, wid) in [
+            (top, w1),
+            (top, w2),
+            (top, floating),
+            (bottom, bottom_win),
+            (right, right_win),
+        ] {
+            let ws = engine.workspaces().active_workspace(space).unwrap();
+            store.insert_window(wid, live_window(CGSize::new(500.0, 500.0)));
+            store.assign_window_to_workspace(wid, ws);
+            let _ = engine.handle_event(&mut store, LayoutEvent::WindowAdded(space, wid));
+        }
+
+        let cmd = |engine: &mut LayoutEngine, store: &mut WindowStore, c| {
+            engine.handle_command(store, Some(top), &spaces, &frames, c)
+        };
+        let _ = engine.handle_event(&mut store, LayoutEvent::WindowFocused(top, floating));
+        let _ = cmd(&mut engine, &mut store, LayoutCommand::ToggleWindowFloating);
+        let _ = engine.handle_event(&mut store, LayoutEvent::WindowFocused(top, w2));
+
+        // Stack axis boundaries are no-ops (do not jump to bottom display or floating window).
+        assert_eq!(
+            cmd(
+                &mut engine,
+                &mut store,
+                LayoutCommand::MoveFocus(Direction::Down)
+            ),
+            EventResponse::default()
+        );
+        assert_eq!(
+            cmd(&mut engine, &mut store, LayoutCommand::MoveFocus(Direction::Up)).focus_window,
+            Some(w1)
+        );
+        assert_eq!(
+            cmd(&mut engine, &mut store, LayoutCommand::MoveFocus(Direction::Up)),
+            EventResponse::default()
+        );
+
+        // Perpendicular movement still crosses displays; disabling the setting allows escaping.
+        assert_eq!(
+            cmd(
+                &mut engine,
+                &mut store,
+                LayoutCommand::MoveFocus(Direction::Right)
+            )
+            .focus_window,
+            Some(right_win)
+        );
+        settings.stack.prevent_focus_escape = false;
+        engine.set_layout_settings(&settings);
+        let _ = engine.handle_event(&mut store, LayoutEvent::WindowFocused(top, w2));
+        assert_eq!(
+            cmd(
+                &mut engine,
+                &mut store,
+                LayoutCommand::MoveFocus(Direction::Down)
+            )
+            .focus_window,
+            Some(bottom_win)
+        );
+    }
+
+    #[test]
+    fn scrolling_window_observed_then_focused_reveals_preserved_width() {
+        let mut settings = LayoutSettings {
+            mode: LayoutMode::Scrolling,
+            ..LayoutSettings::default()
+        };
+        settings.scrolling.column_width_ratio = 0.7;
+        settings.scrolling.preserve_window_sizes = true;
+        settings.scrolling.max_column_width_ratio = 1.0;
+
+        let mut engine = LayoutEngine::new(&VirtualWorkspaceSettings::default(), &settings);
+        let mut store = WindowStore::default();
+        let space = SpaceId::new(1);
+        let screen = CGRect::new(CGPoint::new(0.0, 40.0), CGSize::new(1800.0, 1129.0));
+        let gaps = crate::common::config::GapSettings::default();
+        let _ = engine.handle_event(&mut store, LayoutEvent::SpaceExposed(space, screen.size));
+
+        let mut open = |wid: WindowId, width: f64| {
+            let size = CGSize::new(width, 1121.0);
+            store.insert_window(wid, live_window(size));
+            let _ = engine.handle_event(
+                &mut store,
+                LayoutEvent::windows_observed(
+                    space,
+                    wid.pid,
+                    vec![window_layout_info(wid, size)],
+                    None,
+                ),
+            );
+            let _ = engine.handle_event(&mut store, LayoutEvent::WindowFocused(space, wid));
+            engine
+                .calculate_layout(space, screen, &gaps, Default::default())
+                .into_iter()
+                .find(|(w, _)| *w == wid)
+                .unwrap()
+                .1
+        };
+
+        assert_eq!(open(WindowId::new(1, 1), 1548.0).size.width, 1548.0);
+        let wide = open(WindowId::new(2, 1), 1548.0);
+        assert_eq!((wide.size.width, wide.max().x), (1548.0, screen.max().x));
+        let narrow = open(WindowId::new(3, 1), 919.0);
+        assert_eq!((narrow.size.width, narrow.max().x), (919.0, screen.max().x));
+
+        // Preserved pixel width stays locked after moving to a wider display.
+        let wider = CGRect::new(CGPoint::new(0.0, 40.0), CGSize::new(2400.0, 1129.0));
+        let moved = engine
+            .calculate_layout(space, wider, &gaps, Default::default())
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::new(3, 1))
+            .unwrap()
+            .1;
+        assert_eq!(moved.size.width, 919.0);
     }
 }

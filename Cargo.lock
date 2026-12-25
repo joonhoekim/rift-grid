@@ -178,7 +178,7 @@ checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 
 [[package]]
 name = "cgs"
-version = "0.5.10"
+version = "0.7.2"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1358,7 +1358,7 @@ dependencies = [
 
 [[package]]
 name = "rift-wm"
-version = "0.8.11"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "ascii_tree",

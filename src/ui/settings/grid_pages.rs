@@ -2,13 +2,13 @@
 //! Focus, and the grid's sections on upstream's Overview, Mouse & Trackpad and
 //! Menu Bar pages.
 
-use cgs::collection::SettingsList;
-use cgs::controls::{Button, ColorWell, IconButton};
-use cgs::layout::{HStack, VStack, uniform_insets};
-use cgs::settings::{Section, SettingsPage};
-use cgs::text::Caption;
-use cgs::view::{NativeControl, WeakView};
-use cgs::window::Popover;
+use cgs::ui::collection::SettingsList;
+use cgs::ui::controls::{Button, ColorWell, IconButton};
+use cgs::ui::layout::{HStack, VStack};
+use cgs::ui::settings::{Section, SettingsPage};
+use cgs::ui::text::Caption;
+use cgs::ui::view::{NativeControl, WeakView};
+use cgs::ui::window::Popover;
 
 use super::*;
 use crate::common::config::*;
@@ -293,8 +293,8 @@ fn hidden_apps(f: &mut FormBuilder, ui: Ui, model: &Rc<Model>) -> Section {
     );
     let dismissal = Rc::new(RefCell::new(std::rc::Weak::<Popover>::new()));
     let dismiss = dismissal.clone();
-    let content = super::editors::application_picker(ui, model, 240.0, move |target| {
-        let Some(id) = target.and_then(|target| target.0) else {
+    let content = super::editors::application_picker(ui, model, move |target| {
+        let Some(id) = target.0 else {
             return;
         };
         Model::submit(
@@ -311,8 +311,7 @@ fn hidden_apps(f: &mut FormBuilder, ui: Ui, model: &Rc<Model>) -> Section {
         if let Some(popover) = dismiss.borrow().upgrade() {
             popover.close();
         }
-    })
-    .insets(uniform_insets(12.0));
+    });
     content.width(360.0);
     let popover = Rc::new(Popover::new(&ui, content));
     *dismissal.borrow_mut() = Rc::downgrade(&popover);

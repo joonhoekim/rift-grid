@@ -4,23 +4,26 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use cgs::app::ApplicationIcons;
-use cgs::controls::{
+use cgs::ui::app::ApplicationIcons;
+use cgs::ui::controls::{
     ChoicePopup, FollowingPopup, NumberField, NumberSlider, Popup, Slider, Switch,
 };
-use cgs::input::TextField;
-use cgs::menu::{Menu, MenuItem};
-use cgs::navigation::{HeaderControls, NavigationSplitView, Toolbar};
-use cgs::settings::{
+use cgs::ui::input::TextField;
+use cgs::ui::menu::{Menu, MenuItem};
+use cgs::ui::navigation::{HeaderControls, NavigationSplitView, Toolbar};
+use cgs::ui::settings::{
     Section, SettingsHistory, SettingsRow, SettingsWindow, Validation, ValidationMessage,
     searchable_settings_sidebar,
 };
-use cgs::text::Label;
-use cgs::view::{NativeView, PageHost, View};
-use cgs::window::{Sheet, WindowRef};
-use cgs::{CGSize, Ui};
+use cgs::ui::text::Label;
+use cgs::ui::view::{NativeView, PageHost, View};
+use cgs::ui::window::{Sheet, WindowRef};
+use cgs::ui::{CGSize, Ui};
 use objc2::rc::Retained;
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventModifierFlags, NSMenu};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSControlSize, NSEventModifierFlags, NSMenu,
+    NSScroller, NSScrollerStyle,
+};
 use rift_protocol::ApplicationData;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -497,11 +500,16 @@ impl Settings {
         let content_timing = timing::start();
         let navigation =
             NavigationSplitView::new(&ui, sidebar_pane(ui, &router, sidebar.clone()), host);
-        navigation
-            .ns_split_view_controller()
-            .splitViewItems()
-            .objectAtIndex(0)
-            .setHoldingPriority(250.0);
+        let items = navigation.ns_split_view_controller().splitViewItems();
+        items.objectAtIndex(0).setHoldingPriority(250.0);
+        // The layout gallery and widest editor fit in 500 points including page insets.
+        // Reserve the legacy scroller's width even when the current style is overlay.
+        let scroller_width = NSScroller::scrollerWidthForControlSize_scrollerStyle(
+            NSControlSize::Regular,
+            NSScrollerStyle::Legacy,
+            ui.mtm(),
+        );
+        items.objectAtIndex(1).setMinimumThickness(500.0 + scroller_width);
         let window = window.content(navigation);
         timing::finish(content_timing, "content attachment");
         let navigation_timing = timing::start();
@@ -700,7 +708,7 @@ impl FormBuilder {
         project: impl Fn(&ConfigSource) -> V + 'static,
         apply: impl Fn(&C, &V) + 'static,
     ) {
-        self.sync.push(Box::new(cgs::settings::observe(input, project, apply)));
+        self.sync.push(Box::new(cgs::ui::settings::observe(input, project, apply)));
     }
 
     /// Submit an absolute assignment; only local drafts can skip it against their source.

@@ -3,16 +3,16 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use cgs::controls::Button;
-use cgs::input::KeyRecorder;
-use cgs::layout::{Divider, GroupBox, HStack, VStack, uniform_insets};
-use cgs::menu::Menu;
-use cgs::settings::{ShortcutPresentation as Style, ShortcutRow};
-use cgs::text::Label;
-use cgs::view::{HoverReveal, NativeView, View};
-use cgs::{Insets, Ui};
+use cgs::ui::Ui;
+use cgs::ui::controls::Button;
+use cgs::ui::input::KeyRecorder;
+use cgs::ui::layout::{GroupBox, HStack, uniform_insets};
+use cgs::ui::menu::Menu;
+use cgs::ui::settings::ShortcutRow;
+use cgs::ui::text::Label;
+use cgs::ui::view::{HoverReveal, NativeView, View};
 use objc2::Message;
-use objc2_app_kit::{NSColor, NSLayoutConstraintOrientation};
+use objc2_app_kit::NSColor;
 
 /// Every key's width, which fits four modifiers and a key, such as ⌃⌥⇧⌘← or ⌃⌥⇧Space,
 /// so keys and argument popups line up from row to row.
@@ -142,7 +142,6 @@ pub(super) fn shortcut_row(
     error: impl NativeView,
     conflicts: impl NativeView,
 ) -> ShortcutRow {
-    Style::flexible(&*name);
     another.ns_button().setContentTintColor(Some(&NSColor::secondaryLabelColor()));
     another.width(14.0);
     another.height(20.0);
@@ -151,54 +150,7 @@ pub(super) fn shortcut_row(
     slot.width(14.0);
     slot.height(20.0);
     let controls = HoverReveal::new(ui, HStack::new(ui).spacing(6.0).push(keys).push(slot), action);
-    let line = HStack::new(ui)
-        .spacing(12.0)
-        .insets(Insets {
-            top: 8.0,
-            left: 12.0,
-            bottom: 8.0,
-            right: 12.0,
-        })
-        .push(name)
-        .spacer(ui);
-    if let Some(parameter) = parameter {
-        parameter.compression_resistance(250.0, NSLayoutConstraintOrientation::Horizontal);
-        parameter.max_width(180.0);
-        line.add(parameter);
-    }
-    line.add(controls);
-    line.min_height(40.0);
-    Style::flexible(&parameter_error);
-    Style::flexible(&error);
-    let errors = VStack::new(ui)
-        .spacing(2.0)
-        .insets(Insets {
-            top: 0.0,
-            left: 12.0,
-            bottom: 0.0,
-            right: 12.0,
-        })
-        .push(parameter_error)
-        .push(error);
-    let divider = Rc::new(
-        HStack::new(ui)
-            .insets(Insets {
-                top: 2.0,
-                left: 12.0,
-                bottom: 2.0,
-                right: 12.0,
-            })
-            .push(Divider::new(ui)),
-    );
-    let content = VStack::new(ui)
-        .spacing(0.0)
-        .push(divider.clone())
-        .push(line)
-        .push(errors)
-        .push(conflicts);
-    let view = Rc::new(View::settings_card(ui).content(content, uniform_insets(0.0)));
-    let cell = Style::pane_item(ui, view.clone());
-    ShortcutRow { view, cell, divider }
+    ShortcutRow::with_controls(ui, name, parameter, controls, parameter_error, error, conflicts)
 }
 
 /// Bindings grouped by command, one entry per command in the order of its first key, with

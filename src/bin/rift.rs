@@ -158,7 +158,7 @@ fn main() {
 
     unsafe { SLSWindowManagementBridgeSetDelegate(std::ptr::null_mut()) };
 
-    ensure_accessibility_permission();
+    ensure_accessibility_permission(mtm);
     request_screen_capture_permission();
     init_window_sub_level_server_port();
 
@@ -196,6 +196,9 @@ Enable it in System Settings > Desktop & Dock (Mission Control) and restart Rift
             eprintln!("  {issue}");
         }
         process::exit(1);
+    }
+    for warning in config.warnings() {
+        tracing::warn!("Configuration warning in {}: {warning}", config_path.display());
     }
     config.settings.animate &= !opt.no_animate;
     config.settings.default_disable |= opt.default_disable;
@@ -356,7 +359,7 @@ Enable it in System Settings > Desktop & Dock (Mission Control) and restart Rift
     );
 
     let notification_center =
-        NotificationCenter::new(wm_controller_sender.clone(), spaces_tx.clone());
+        NotificationCenter::new(wm_controller_sender.clone(), spaces_tx.clone(), input_tx.clone());
 
     let process_actor = ProcessActor::new(wm_controller_sender.clone(), spaces_tx);
 

@@ -202,9 +202,9 @@ fn label_close_button(caption: &CALayer, scale: f64) -> Retained<CALayer> {
 pub(super) fn set_capture_limits() {
     const MB: usize = 1024 * 1024;
     if settings().full_resolution {
-        cgs::compositor::preview::set_capture_limits(4096 * MB, 2048 * MB, 768 * MB);
+        cgs::screencapture::preview::set_capture_limits(4096 * MB, 2048 * MB, 768 * MB);
     } else {
-        cgs::compositor::preview::set_capture_limits(512 * MB, 256 * MB, 256 * MB);
+        cgs::screencapture::preview::set_capture_limits(512 * MB, 256 * MB, 256 * MB);
     }
 }
 

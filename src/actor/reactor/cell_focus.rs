@@ -29,6 +29,7 @@ use crate::actor::app::{WindowId, pid_t};
 use crate::actor::home;
 use crate::layout_engine::LayoutEngine;
 use crate::model::VirtualWorkspaceId;
+use crate::sys::process::ProcessSerialNumber;
 use crate::sys::screen::{ScreenInfo, SpaceId};
 use crate::sys::window_server::{self, WindowServerId};
 
@@ -91,11 +92,14 @@ impl CellFocus {
         engine: &LayoutEngine,
         space: SpaceId,
         screen: &ScreenInfo,
+        screens: &[ScreenInfo],
+        finder_psn: impl Fn(pid_t) -> Option<ProcessSerialNumber>,
     ) -> Option<Taken> {
         let workspaces = engine.workspaces();
         let workspace = workspaces.active_workspace(space);
         let Some(workspace) = workspace.filter(|_| workspaces.grid_enabled()) else {
-            return window_server::focus_desktop_window(screen).then_some(Taken::Desktop);
+            return window_server::focus_desktop(screen, screens, finder_psn)
+                .then_some(Taken::Desktop);
         };
         self.hold = Some(Hold { space, workspace });
         tracing::debug!(?space, ?workspace, "cell focus: the holder takes the empty cell");
@@ -151,9 +155,11 @@ impl Reactor {
         self.expire_guard();
         if let Some(hold) = self.cell_focus.hold {
             let workspaces = self.layout_manager.layout_engine.workspaces();
-            // The display shows another cell, or a window came to this one.
+            // The display shows another cell, or a window came to this one. A
+            // window on its way out does not count, as in
+            // `focus_desktop_if_active_workspace_empty`, which starts the hold.
             if workspaces.active_workspace(hold.space) != Some(hold.workspace)
-                || !workspaces.windows_in_active_workspace(&self.windows, hold.space).is_empty()
+                || self.windows.workspace_has_active_window(hold.workspace)
             {
                 self.end_hold();
             }

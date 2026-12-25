@@ -1,16 +1,16 @@
 //! Layout configuration and independent, lazy shared-settings disclosures.
 use std::cell::OnceCell;
 
-use cgs::controls::{HelpButton, LayoutTile, Popup, PreviewAnimation, PreviewWindow};
-use cgs::image::ImageView;
-use cgs::layout::{Disclosure, Divider, GroupBox, HStack, Spacer, VStack};
-use cgs::menu::{Menu, MenuItem, WeakMenuItem};
-use cgs::settings::{Section, SettingsPage, ValidationMessage};
-use cgs::style::Font;
-use cgs::text::{Caption, Label, Link, SecondaryLabel, SectionTitle, WrappingLabel};
-use cgs::view::{NativeView, PageHost, View};
-use cgs::window::{Alert, HelpPopover};
-use cgs::{CGPoint, CGRect, CGSize, Insets, Ui};
+use cgs::ui::controls::{HelpButton, LayoutTile, Popup, PreviewAnimation, PreviewWindow};
+use cgs::ui::image::ImageView;
+use cgs::ui::layout::{Disclosure, Divider, GroupBox, HStack, Spacer, VStack};
+use cgs::ui::menu::{Menu, MenuItem, WeakMenuItem};
+use cgs::ui::settings::{Section, SettingsPage, ValidationMessage};
+use cgs::ui::style::Font;
+use cgs::ui::text::{Caption, Label, Link, SecondaryLabel, SectionTitle, WrappingLabel};
+use cgs::ui::view::{NativeView, PageHost, View};
+use cgs::ui::window::{Alert, HelpPopover};
+use cgs::ui::{CGPoint, CGRect, CGSize, Insets, Ui};
 use objc2::Message;
 use objc2_app_kit::NSAccessibility;
 
@@ -166,7 +166,7 @@ impl Inspector {
                             right: 12.0,
                         }),
                     )
-                    .header_insets(cgs::layout::uniform_insets(12.0))
+                    .header_insets(cgs::ui::layout::uniform_insets(12.0))
                     .compact()
                     .trailing_indicator(&ui)
                     .summary(&ui)
@@ -190,7 +190,7 @@ impl Inspector {
                     }
                 }
             }));
-            let alignment = cgs::settings::FormAlignment::new(180.0);
+            let alignment = cgs::ui::settings::FormAlignment::new(180.0);
             let position = Section::form(&ui, "")
                 .aligned(&alignment)
                 .row(pages::window_position(&mut form));
@@ -212,7 +212,7 @@ impl Inspector {
                     .section(GroupBox::with_insets(
                         &ui,
                         editor,
-                        cgs::layout::uniform_insets(12.0),
+                        cgs::ui::layout::uniform_insets(12.0),
                     ))
                     .section(
                         Section::new(&ui, "Shared settings")
@@ -222,7 +222,7 @@ impl Inspector {
                             .content(GroupBox::with_insets(
                                 &ui,
                                 shared,
-                                cgs::layout::uniform_insets(0.0),
+                                cgs::ui::layout::uniform_insets(0.0),
                             )),
                     )
                     .section(HStack::new(&ui).push(Spacer::new(&ui)).push(layout_help(&ui))),
@@ -758,7 +758,7 @@ fn layout_help(ui: &Ui) -> HelpButton {
                 .push(SectionTitle::new(&ui, "Layouts"))
                 .push(WrappingLabel::new(&ui, "Workspaces without their own layout use the Default layout, chosen in the toolbar. Clicking a layout shows its settings without changing the default."))
                 .push(WrappingLabel::new(&ui, "Shared settings apply to every layout. A layout can choose its own new-window position, and a display can override spacing and scrolling column widths."))
-                .push(Link::new(&ui, "Layout documentation", "https://acsandmann.github.io/rift-docs/layouts/"));
+                .push(Link::new(&ui, "Layout documentation", "https://rift.software/layouts/"));
             content.width(320.0);
             HelpPopover::with_content(&ui, content)
         });

@@ -1,11 +1,11 @@
 [package]
 name = "rift-wm"
-version = "0.8.11"
+version = "0.9.4"
 edition = "2024"
 build = "build.rs"
 
 [workspace]
-members = [".", "crates/rift-client", "crates/rift-protocol", "crates/rift-config-derive"]
+members = ["crates/rift-client", "crates/rift-protocol", "crates/rift-config-derive"]
 resolver = "3"
 exclude = ["cgs"]
 
@@ -70,7 +70,7 @@ disable-axuielement-destroyed = []
 
 [dependencies]
 rift-config-derive = { path = "crates/rift-config-derive" }
-cgs = { version = "0.5.10" }#, path = "cgs" }
+cgs = { version = "0.7.2", features = ["ui", "cover", "screencapture"] }#, path = "cgs" }
 anyhow = { version = "1.0.83", default-features = false }
 ascii_tree = "0.1.1"
 thiserror = { version = "2.0.17", default-features = false }
@@ -82,6 +82,7 @@ dispatchr = { git = "https://github.com/drewcrawford/dispatchr" }
 nix = { version = "0.30.1", features = ["process", "user"] }
 objc2 = { version = "0.6.2", default-features = false, features = ["exception"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+	"block2",
 	"NSAlert",
 	"NSAnimationContext",
 	"NSAppearance",
@@ -135,6 +136,7 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 	"CFDate",
 	"CFAttributedString",
 	"CFMachPort",
+	"CFNotificationCenter",
 	"CFNumber",
 	"CFRunLoop",
 	"CFString"
@@ -154,6 +156,7 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 	"CGEventSource",
 	"CGEventTypes",
 	"CGRemoteOperation",
+	"CGSession",
 	"CGWindow",
 	"libc",
 	"objc2"

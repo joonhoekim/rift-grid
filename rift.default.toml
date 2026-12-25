@@ -4,13 +4,14 @@
 [settings]
 # Animations
 # - animate: master switch for all window animations
-# - animation_duration: seconds per animation (>= 0.0, typical 0.15–0.35)
+# - animation_duration: seconds per animation, or settling time for spring. 0.0 is instant.
 # - animation_fps: maximum frames per second. 0.0 follows each display’s refresh opportunities.
-# - animation_easing: ease_in_out (Rift’s original circular curve), linear, or a curve such as ease_out_cubic.
+# - animation_easing: spring (default) carries momentum through layout changes without overshoot
+#   and minimizes initial resize flash. Fixed-duration options include ease_out_cubic, ease_in_out, and linear.
 animate = false
-animation_duration = 0.3
+animation_duration = 0.18
 animation_fps = 0.0
-animation_easing = "ease_in_out"
+animation_easing = "spring"
 
 # Space activation behavior
 # - If true, spaces start inactive (rift does not manage windows there)
@@ -183,6 +184,10 @@ stack_offset = 40.0
 # - "horizontal"/"vertical": force a specific orientation
 default_orientation = "perpendicular"
 
+# Stop directional focus (`move_focus`) at the boundary of a stack instead of
+# escaping to another container, floating window, or display along the stack axis.
+prevent_focus_escape = false
+
 [settings.layout.gaps]
 # Gap configuration
 # - outer: space between windows and screen edges
@@ -243,10 +248,20 @@ active_label = "index"
 # options are "layout" (layout previews), "label" (i3-style), or "text" (current workspace only)
 # "text" follows the active menu bar and ignores mode, show_empty, and current_display_only
 display_style = "layout"
+# show the current workspace in Text style as "plain" or "badge"
+# text_indicator_style = "plain"
+# show an active binding mode in Text style as "text" or "highlight" (swap plain/badge)
+# binding_mode_style = "text"
 # add brackets (e.g. "[2]") around fullscreen workspace indicators
 show_fullscreen_indicator = false
 # .ron files in this folder appear under Layout Files in the menu bar
 layout_folder = "~/.config/rift-grid/layouts"
+
+# Optional SF Symbol names for display_style = "text". Match exact workspace names.
+# Missing or unavailable symbols and fullscreen brackets use the usual workspace text.
+# [settings.ui.menu_bar.workspace_symbols]
+# Development = "terminal"
+# "Reading Room" = "book"
 
 [settings.ui.stack_line]
 # native tabs beside stacked windows (defaults to on)
@@ -376,37 +391,50 @@ workspace_names = [
 #   - app_id         : application bundle identifier (exact)
 #   - app_name       : substring match against application name
 #   - title_regex    : regular expression matched against the window title
-#   - title_substring: literal substring (case-sensitive) matched against the title
+#   - title_substring: literal substring matched against the title
 #   - ax_role / ax_subrole: exact match against macOS Accessibility (AX) role/subrole
+#   - is_resizable   : false if macOS disables resizing or fixes either width or height
 #
 # Rule options:
 #   - workspace (integer, 0-based): target workspace index. If omitted or invalid, uses the active workspace.
 #     Alternatively, `workspace` may be a workspace name string to target by name.
-#   - floating (boolean): whether matched windows should float by default.
+#   - floating (boolean, optional): `true` floats matching windows, `false` keeps them tiled,
+#     and omitting leaves the current floating state unchanged (or inherits from another matching rule).
 #   - position ({ x, y }): initial normalized position for floating windows. Values range from
 #     0.0 (top/left) to 1.0 (bottom/right); the window remains freely movable afterward.
-#   - size ({ w, h }): dimensions in logical points. Numbers resize once. Comparison strings
-#     (=, <, >, <=, >=) match the window's initial size before Rift arranges it. Either dimension
-#     may be omitted. When both dimensions specify comparisons, both must match.
-#     For example, size = { w = "<300", h = 500 } matches widths below 300 pt and sets height to 500 pt.
+#   - size ({ w, h }): resize dimensions or initial-size match comparisons.
+#     Resize values accept logical points (`640`), screen percentages (`"50%"`), or screen
+#     fractions in `(0, 1]` (`0.5`). Comparison strings (`=`, `<`, `>`, `<=`, `>=`) match the
+#     window's initial size in logical points before Rift arranges it. Either dimension may be
+#     omitted. When both dimensions specify comparisons, both must match.
+#     For example, size = { w = "<300", h = "60%" } matches widths below 300 pt and sets height to 60% of the screen.
 #   - focus (boolean): focus the window after applying the rule, switching to its virtual workspace.
+#   - disable_focus_follows_mouse (boolean, optional): `true` pauses focus-follows-mouse while a
+#     matching window is active, `false` allows it (overriding lower-precedence rules), and
+#     omitting leaves it unchanged.
 #   - manage (boolean): optional explicit management override. Set to false to ignore the
 #     matching window completely, or true to override Rift/macOS manageability heuristics
 #     for a visible window. When omitted, normal heuristics apply. Minimized windows remain unmanaged.
 #
 # Matching behavior (summary):
-#   1. All rules that match a window are evaluated.
-#   2. If multiple matching rules share the same non-empty `app_id`, the rule
-#      with the most specified conditions (the most non-empty fields) wins.
-#      If there's a tie, the earlier rule in the file wins.
-#   3. If matching rules do NOT share the same `app_id`, the rule with the
-#      highest specificity (most non-empty fields) is selected; ties are broken by order.
-#   4. Within a single rule, all specified fields are combined conjunctively:
+#   1. All rules that match a window are evaluated in precedence order:
+#      higher specificity (more specified conditions) first, then app/window-targeted rules ahead
+#      of generic geometry/resizability rules, with earlier rules breaking remaining ties.
+#   2. Non-conflicting effects merge across matching rules: the highest-precedence rule that
+#      specifies each property (`manage`, `workspace`, `floating`, `position`, `size`, `focus`,
+#      `disable_focus_follows_mouse`) wins for that property. If the winning `manage` is `false`,
+#      the window is ignored (though `disable_focus_follows_mouse` still applies).
+#   3. Within a single rule, all specified fields are combined conjunctively:
 #      the rule matches only if every non-empty field matches the window.
 #
 # Tips:
-#   - To make exceptions for a specific app, place a more specific rule before
-#     a general `app_id` rule. Example:
+#   - Float all non-resizable panels globally (and pause focus-follows-mouse while active)
+#     while still assigning specific apps to workspaces:
+#       app_rules = [
+#         { is_resizable = false, floating = true, disable_focus_follows_mouse = true },
+#         { app_id = "com.apple.systempreferences", workspace = 2 },
+#       ]
+#   - To override a broader floating rule for a specific window, set `floating = false`:
 #       app_rules = [
 #         { app_id = "com.example.X", title_regex = "Dialog", floating = true },
 #         { app_id = "com.example.X", floating = false },
@@ -487,6 +515,8 @@ comb1 = "Alt + Shift"
 # - set_workspace_layout = { mode = "traditional"|"bsp"|"stack"|"master_stack"|"scrolling"|"floating" } (active workspace)
 # - set_workspace_layout = { workspace = N, mode = "traditional"|"bsp"|"stack"|"master_stack"|"scrolling"|"floating" }
 # - next_window / prev_window (focus wraps when it reaches last window in current workspace)
+# - cycle_workspace_windows = { backwards = true|false }
+#   Includes stacked and floating windows. Sorts by app name, then window ID.
 # - ascend / descend
 # - move_focus = "left"|"right"|"up"|"down"
 # - move_node = "left"|"right"|"up"|"down"

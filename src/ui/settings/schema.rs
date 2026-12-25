@@ -1,10 +1,10 @@
 //! Native controls generated from config metadata, using the same ConfigActor
 //! submission and sheet draft ownership as handcrafted Settings controls.
-use cgs::controls::{NumberField, NumberSlider, Popup, Slider, Switch};
-use cgs::input::TextField;
-use cgs::settings::{Section, SettingsRow, ValidationMessage};
-use cgs::tabs::TabSelector;
-use cgs::view::NativeView;
+use cgs::ui::controls::{NumberField, NumberSlider, Popup, Slider, Switch};
+use cgs::ui::input::TextField;
+use cgs::ui::settings::{Section, SettingsRow, ValidationMessage};
+use cgs::ui::tabs::TabSelector;
+use cgs::ui::view::NativeView;
 use objc2_app_kit::NSUserInterfaceItemIdentification;
 
 use super::*;
@@ -329,6 +329,7 @@ pub(super) fn setting_identifier<T>(key: &str) -> String {
 /// Counts have a small set of real choices; distances and sizes stay smooth.
 fn slider_options(key: &str, source: &ConfigSource) -> Option<(f64, f64, Option<usize>)> {
     Some(match key {
+        "animation_duration" => (0.0, 1000.0, None),
         "min_column_width_ratio" => (
             0.0,
             source.settings.layout.scrolling.max_column_width_ratio * 100.0,
@@ -354,6 +355,7 @@ fn slider_options(key: &str, source: &ConfigSource) -> Option<(f64, f64, Option<
 /// Settings that read best in round steps; their fields still accept exact values.
 fn slider_step(key: &str) -> Option<f64> {
     Some(match key {
+        "animation_duration" => 10.0,
         "min_column_width_ratio" | "max_column_width_ratio" => 5.0,
         "stack_offset" | "distance_pct" | "drop_zone_fraction" | "workspace_switch_threshold" => {
             5.0

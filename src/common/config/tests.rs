@@ -166,7 +166,10 @@ fn app_rules_parse_placement_size_and_focus() {
     assert_eq!(rule.position, Some(AppRulePosition { x: 0.4, y: 0.7 }));
     assert_eq!(
         rule.size.unwrap().resize(),
-        Some(AppRuleSize { w: Some(640.0), h: Some(480.0) })
+        Some(AppRuleSize {
+            w: Some(RuleSizeValue::Points(640.0)),
+            h: Some(RuleSizeValue::Points(480.0)),
+        })
     );
     assert!(rule.focus);
     assert!(settings.validate().is_empty());
@@ -182,7 +185,10 @@ fn app_rules_parse_placement_size_and_focus() {
     .unwrap();
     assert_eq!(
         height_only.app_rules[0].size.unwrap().resize(),
-        Some(AppRuleSize { w: None, h: Some(320.0) })
+        Some(AppRuleSize {
+            w: None,
+            h: Some(RuleSizeValue::Points(320.0)),
+        })
     );
     assert!(height_only.validate().is_empty());
 }
@@ -195,19 +201,21 @@ fn app_rule_geometry_validation_rejects_invalid_values() {
         workspace: None,
         grid: None,
         cell: None,
-        floating: false,
+        floating: Some(false),
         position: Some(AppRulePosition { x: -0.1, y: 1.1 }),
         size: Some(AppRuleDimensions {
-            w: Some(RuleDimension::Resize(0.0)),
-            h: Some(RuleDimension::Resize(f64::NAN)),
+            w: Some(RuleDimension::Resize(RuleSizeValue::Points(0.0))),
+            h: Some(RuleDimension::Resize(RuleSizeValue::Points(f64::NAN))),
         }),
         focus: false,
+        disable_focus_follows_mouse: None,
         manage: Some(true),
         app_name: None,
         title_regex: None,
         title_substring: None,
         ax_role: None,
         ax_subrole: None,
+        is_resizable: None,
         window_tags: None,
     });
 
@@ -265,12 +273,80 @@ fn app_rule_dimension_configuration_validates_and_round_trips() {
 }
 
 #[test]
+fn app_rules_parse_is_resizable_optional_floating_and_percentage_sizes() {
+    let settings: VirtualWorkspaceSettings = toml::from_str(
+        r#"
+        app_rules = [
+            { is_resizable = false, floating = true, size = { w = "50%", h = 0.75 }, position = { x = 0.5, y = 0.5 } },
+            { is_resizeable = true, app_id = "com.example.App", floating = false, size = { w = 0.57, h = 480 } },
+            { app_id = "com.example.WorkspaceOnly", workspace = 1, size = { w = 1.0 } },
+        ]
+    "#,
+    )
+    .unwrap();
+    assert!(settings.validate().is_empty(), "{:?}", settings.validate());
+
+    let r = &settings.app_rules;
+    assert_eq!((r[0].is_resizable, r[0].floating), (Some(false), Some(true)));
+    assert_eq!(
+        r[0].size.unwrap().resize(),
+        Some(AppRuleSize {
+            w: Some(RuleSizeValue::Percent(50.0)),
+            h: Some(RuleSizeValue::Percent(75.0)),
+        })
+    );
+    assert_eq!((r[1].is_resizable, r[1].floating), (Some(true), Some(false)));
+    assert_eq!(
+        r[1].size.unwrap().resize(),
+        Some(AppRuleSize {
+            w: Some(RuleSizeValue::Percent(57.0)),
+            h: Some(RuleSizeValue::Points(480.0)),
+        })
+    );
+    assert_eq!(r[2].floating, None);
+    assert_eq!(
+        r[2].size.unwrap().resize(),
+        Some(AppRuleSize {
+            w: Some(RuleSizeValue::Percent(100.0)),
+            h: None,
+        })
+    );
+
+    let mut document = ConfigDocument::parse("[settings]\n[keys]\n[virtual_workspaces]\n").unwrap();
+    document.update(|s| s.virtual_workspaces.app_rules.clone_from(r)).unwrap();
+    let saved = document.to_string();
+    assert!(
+        saved.contains("w = \"50%\"")
+            && saved.contains("h = \"75%\"")
+            && saved.contains("w = \"57%\"")
+    );
+    assert_eq!(Config::parse(&saved).unwrap().virtual_workspaces.app_rules, *r);
+
+    for invalid in ["0%", "-10%", "100.1%", "150%", "NaN%", "abc%"] {
+        assert!(
+            toml::from_str::<AppWorkspaceRule>(&format!("size = {{ w = '{invalid}' }}")).is_err()
+        );
+    }
+
+    let distinct: VirtualWorkspaceSettings = toml::from_str(
+        "app_rules = [{ is_resizable = false, floating = true }, { is_resizable = true, floating = false }]",
+    ).unwrap();
+    assert!(distinct.validate().is_empty());
+
+    let missing_float: VirtualWorkspaceSettings = toml::from_str(
+        "app_rules = [{ app_id = 'com.example.App', position = { x = 0.5, y = 0.5 } }]",
+    )
+    .unwrap();
+    assert!(missing_float.validate().iter().any(|i| i.contains("only applies")));
+}
+
+#[test]
 fn app_rule_validation_reports_invalid_regex_and_ignored_effects() {
     let mut settings = VirtualWorkspaceSettings::default();
     settings.app_rules.push(AppWorkspaceRule {
         app_id: Some("com.example.Tool".into()),
         workspace: Some(WorkspaceSelector::Index(1)),
-        floating: true,
+        floating: Some(true),
         focus: true,
         manage: Some(false),
         title_regex: Some("[".into()),
@@ -279,7 +355,27 @@ fn app_rule_validation_reports_invalid_regex_and_ignored_effects() {
 
     let issues = settings.validate();
     assert!(issues.iter().any(|issue| issue.contains("invalid title_regex")));
-    assert!(issues.iter().any(|issue| issue.contains("effects are ignored")));
+    assert!(!issues.iter().any(|issue| issue.contains("effects are ignored")));
+    assert!(
+        settings
+            .warnings()
+            .iter()
+            .any(|warning| warning.contains("effects are ignored"))
+    );
+
+    let ffm_rules: VirtualWorkspaceSettings = toml::from_str(
+        r#"
+        app_rules = [
+            { app_id = "com.example.Ignored", manage = false, floating = false, disable_focus_follows_mouse = true },
+            { app_id = "com.example.Alias", disable_focus_follows_mouse_when_active = true },
+        ]
+    "#,
+    )
+    .unwrap();
+    assert!(ffm_rules.validate().is_empty(), "{:?}", ffm_rules.validate());
+    assert_eq!(ffm_rules.warnings().len(), 1);
+    assert_eq!(ffm_rules.app_rules[0].disable_focus_follows_mouse, Some(true));
+    assert_eq!(ffm_rules.app_rules[1].disable_focus_follows_mouse, Some(true));
 }
 
 #[test]
@@ -354,6 +450,9 @@ fn menu_bar_indicators_have_distinct_defaults_and_persist_overrides() {
     let settings = config.settings.ui.menu_bar;
     assert!(settings.show_binding_mode);
     assert!(!settings.show_fullscreen_indicator);
+    assert!(settings.workspace_symbols.is_empty());
+    assert_eq!(settings.text_indicator_style, TextIndicatorStyle::Plain);
+    assert_eq!(settings.binding_mode_style, BindingModeStyle::Text);
 
     document
         .update(|source| {
@@ -362,8 +461,62 @@ fn menu_bar_indicators_have_distinct_defaults_and_persist_overrides() {
         })
         .unwrap();
     let (_, config) = ConfigDocument::load(&document.to_string()).unwrap();
+    assert!(!document.to_string().contains("text_indicator_style"));
+    assert!(!document.to_string().contains("binding_mode_style"));
     assert!(!config.settings.ui.menu_bar.show_binding_mode);
     assert!(config.settings.ui.menu_bar.show_fullscreen_indicator);
+}
+
+#[test]
+fn highlighted_binding_mode_swaps_the_indicator_style() {
+    use TextIndicatorStyle::{Badge, Plain};
+
+    let mut s: MenuBarSettings = toml::from_str("").unwrap();
+    assert_eq!(s.text_indicator("resize"), (Plain, "resize"));
+
+    s = toml::from_str("binding_mode_style = \"highlight\"").unwrap();
+    assert_eq!(s.text_indicator(""), (Plain, ""));
+    assert_eq!(s.text_indicator("resize"), (Badge, ""));
+    s.text_indicator_style = Badge;
+    assert_eq!(s.text_indicator("resize"), (Plain, ""));
+    s.show_binding_mode = false;
+    assert_eq!(s.text_indicator("resize"), (Badge, ""));
+}
+
+#[test]
+fn workspace_symbols_survive_unrelated_config_edits() {
+    let original = r#"
+[keys]
+[settings.ui.menu_bar]
+display_style = "text"
+[settings.ui.menu_bar.workspace_symbols]
+"Reading Room" = "book"
+"2" = "terminal"
+"Code.Review" = "eye"
+"#;
+    let (mut document, config) = ConfigDocument::load(original).unwrap();
+    let symbols = config.settings.ui.menu_bar.workspace_symbols;
+    assert_eq!(symbols["Reading Room"], "book");
+    assert_eq!(symbols["2"], "terminal");
+    assert_eq!(symbols["Code.Review"], "eye");
+
+    document
+        .update(|source| {
+            let menu_bar = &mut source.settings.ui.menu_bar;
+            menu_bar.display_style = WorkspaceDisplayStyle::Layout;
+            menu_bar.text_indicator_style = TextIndicatorStyle::Badge;
+        })
+        .unwrap();
+    let (_, reloaded) = ConfigDocument::load(&document.to_string()).unwrap();
+    assert_eq!(reloaded.settings.ui.menu_bar.workspace_symbols, symbols);
+    assert_eq!(
+        reloaded.settings.ui.menu_bar.text_indicator_style,
+        TextIndicatorStyle::Badge
+    );
+    assert!(ConfigDocument::load(&original.replace("\"terminal\"", "2")).is_err());
+    assert!(
+        ConfigDocument::load(&original.replace("workspace_symbols", "workspace_symbol")).is_err()
+    );
 }
 
 #[test]
@@ -686,8 +839,8 @@ fn noop_config_edit_preserves_canonical_template() {
 fn scalar_edit_preserves_all_other_source_bytes_and_rolls_back_invalid_edits() {
     let original = include_str!("../../../rift.default.toml")
         .replace(
-            "animation_duration = 0.3",
-            "animation_duration = 0.3 # my timing",
+            "animation_duration = 0.18",
+            "animation_duration = 0.18 # my timing",
         )
         .replace("\n[keys]\n", "\n# custom key documentation\n[keys]\n");
     let mut document = ConfigDocument::parse(&original).unwrap();
@@ -695,7 +848,7 @@ fn scalar_edit_preserves_all_other_source_bytes_and_rolls_back_invalid_edits() {
     assert_eq!(runtime.settings.animation_duration, 0.2);
     assert_eq!(
         document.to_string(),
-        original.replace("animation_duration = 0.3", "animation_duration = 0.2")
+        original.replace("animation_duration = 0.18", "animation_duration = 0.2")
     );
     let saved = document.to_string();
     assert!(document.update(|source| source.settings.animation_duration = -1.0).is_err());
@@ -717,7 +870,7 @@ fn typed_collections_keep_source_aliases_and_inline_commands() {
             });
             source.virtual_workspaces.app_rules.push(AppWorkspaceRule {
                 app_id: Some("com.example.Tool".into()),
-                floating: true,
+                floating: Some(true),
                 position: Some(AppRulePosition { x: 0.4, y: 0.7 }),
                 ..Default::default()
             });
@@ -1089,7 +1242,7 @@ fn app_rule_commas_stay_on_the_preceding_line() {
         .unwrap();
     check(&document, 4);
     document
-        .update(|source| source.virtual_workspaces.app_rules[1].floating = true)
+        .update(|source| source.virtual_workspaces.app_rules[1].floating = Some(true))
         .unwrap();
     check(&document, 4);
     document
