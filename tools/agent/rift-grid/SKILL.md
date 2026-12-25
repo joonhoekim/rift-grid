@@ -5,26 +5,23 @@ description: macOS의 rift-grid 창 관리자로 창을 다룰 때 쓴다. 지�
 
 # rift-grid 다루기
 
-rift-grid는 macOS의 타일링 창 관리자다(rift의 포크). 디스플레이마다 그리드가 9개 있고, 그리드는 칸(셀)의 격자이며, 화면에는 한 번에 한 칸이 보인다. 칸 안의 창은 타일로 나뉜다. 너는 사용자의 손으로 일한다. 네가 부르는 `rift-grid-cli` 명령은 사용자가 단축키로 하는 일과 같고, 네가 한 일은 사용자가 한 일로 본다.
+rift-grid는 macOS의 타일링 창 관리자다(rift의 포크). 그리드는 9개이고, 그리드는 칸(셀)의 격자이며, 화면에는 한 번에 한 칸이 보인다. 칸 안의 창은 타일로 나뉜다. 창을 옮기기 전에 대상 창과 현재 화면을 확인한다.
 
 `rgc`는 `rift-grid-cli`의 별칭이다(`rift-grid-cli alias install`). 없으면 `rift-grid-cli`로 부른다. 아래는 모두 `rift-grid-cli`로 적는다.
 
 ## 먼저 알아볼 것
 
-- `rift-grid-cli query displays`: 디스플레이 목록. 각 디스플레이의 `uuid`를 쓴다. 답이 없으면 rift-grid가 돌고 있지 않다.
-- `rift-grid-cli query workspaces --display <uuid>`: 그 디스플레이의 칸들. 칸마다 `name`("1·-1,0"), `grid`(1부터), `cell`(`[x, y]`), `is_active`(화면에 보이는 칸), `windows`가 있다. `--display`를 빼면 포커스가 있는 디스플레이만 나온다.
-- 명령의 형식은 `rift-grid-cli <명령> --help`에서 읽고, 외워 쓰지 않는다.
+- 먼저 `rift-grid-cli query desktop`을 실행한다. 연결된 디스플레이별로 현재 macOS Space에서 보이는 칸과 창이 있는 칸이 `workspaces`에 나온다. 빈 칸도 현재 칸이면 나온다. 디스플레이의 `is_active_context`는 기본 명령 대상, 칸의 `is_active`는 현재 칸, 창의 `is_focused`는 포커스 여부다.
+- 빈 목적지까지 확인할 때는 `rift-grid-cli query workspaces --display <uuid>`를 쓴다. 각 칸에는 `name`, `grid`, `cell`, `windows`가 있다. `--display`를 빼면 포커스가 있는 디스플레이만 나온다.
+- 구버전은 `rift-grid-cli query displays`로 UUID를 얻고 디스플레이마다 `query workspaces --display <uuid>`를 실행한다. 연결 오류가 나면 조작을 멈춘다.
+- `rift-grid-cli <명령> --help`로 설치된 버전의 옵션을 확인한다. `rift-grid-cli skill show`는 설치된 CLI에 포함된 안내를 출력한다.
 
-모든 디스플레이의 창을 한 번에 본다(macOS에 `/usr/bin/jq`가 있다):
+창마다 디스플레이, 그리드, 칸, 창 ID, 앱, 제목을 한 줄로 본다.
 
 ```sh
-for d in $(rift-grid-cli query displays | jq -r '.[].uuid'); do
-  rift-grid-cli query workspaces --display "$d"
-done | jq -r '.[] | . as $w | .windows[] |
-  "\(.id.idx)\t\($w.grid)\t\($w.cell|tostring)\t\(.bundle_id)\t\(.title)"'
+rift-grid-cli query desktop | jq -r '.[] as $d | $d.workspaces[] as $w | $w.windows[] |
+  [$d.uuid, $w.grid, ($w.cell|tostring), (.id|tojson), .bundle_id, .title] | @tsv'
 ```
-
-한 줄이 창 하나다: `idx`, 그리드, 칸, 앱의 번들 id, 제목.
 
 ## 셈
 
@@ -56,20 +53,28 @@ rift-grid-cli execute window move --cell -1,1 --grid 2 --window 4291
 rift-grid에는 "이 칸에 열기" 명령이 없다. 연 다음 새 창을 찾아 옮긴다. 아래는 bash나 zsh에서 돈다.
 
 ```sh
-ids() {
-  for d in $(rift-grid-cli query displays | jq -r '.[].uuid'); do
-    rift-grid-cli query workspaces --display "$d"
-  done | jq -r '.[].windows[] | "\(.id.idx) \(.bundle_id)"' | sort -u
-}
-before=$(ids)
-touch /tmp/notes.txt
-open -g -a TextEdit /tmp/notes.txt      # -g: 앞으로 가져오지 않는다
-for _ in $(seq 50); do                  # 10초까지 기다린다
-  new=$(ids | comm -13 <(printf '%s\n' "$before") - | awk '$2 == "com.apple.TextEdit" {print $1}' | head -1)
-  [ -n "$new" ] && break
-  sleep 0.2
-done
-[ -n "$new" ] && rift-grid-cli execute window move --cell 0,0 --grid 3 --window "$new"
+(
+  set -o pipefail
+  ids() {
+    rift-grid-cli query desktop | jq -c '
+      [.[].workspaces[].windows[] | select(.bundle_id == "com.apple.TextEdit") | .id]'
+  }
+  before=$(ids) || exit 1
+  note=$(mktemp -d)/notes.txt || exit 1
+  touch "$note" && open -g -a TextEdit "$note" || exit 1
+  for _ in $(seq 50); do
+    after=$(ids) || exit 1
+    new=$(jq -c --argjson before "$before" '. - $before' <<< "$after") || exit 1
+    case $(jq length <<< "$new") in
+      0) sleep 0.2 ;;
+      1) rift-grid-cli execute window move --cell 0,0 --grid 3 --window "$(jq -c '.[0]' <<< "$new")"
+         exit $? ;;
+      *) echo "새 창이 여러 개여서 옮기지 않았다." >&2; exit 1 ;;
+    esac
+  done
+  echo "10초 안에 새 창을 찾지 못했다." >&2
+  exit 1
+)
 ```
 
 - 새 창은 먼저 지금 보이는 칸에 잠깐 들어갔다가 옮겨진다.
@@ -100,6 +105,7 @@ done
 
 | 할 일 | 명령 |
 | --- | --- |
+| 모든 디스플레이의 현재 칸과 창 | `query desktop` |
 | 디스플레이 | `query displays` |
 | 칸과 창 | `query workspaces --display <uuid>` |
 | 창 하나 | `query window '{"pid":…,"idx":…}'` |

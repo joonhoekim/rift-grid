@@ -14,10 +14,13 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+#[path = "cli/desktop.rs"]
+mod desktop;
+
 #[derive(Parser)]
 #[command(version = env!("RIFT_VERSION"))]
 #[command(name = "rift-grid-cli")]
-#[command(about = "Command-line interface for rift window manager")]
+#[command(about = "Control the rift-grid window manager. Start with query desktop or skill show.")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -125,6 +128,8 @@ struct SpaceScopeArgs {
 
 #[derive(Subcommand)]
 enum QueryCommands {
+    /// Show active and occupied cells with their windows across all displays
+    Desktop,
     /// List virtual workspaces (optionally for a specific MacOS space)
     Workspaces {
         #[command(flatten)]
@@ -640,7 +645,15 @@ fn main() {
     sigpipe::reset();
     let cli = Cli::parse();
 
+    let pretty = std::env::var("RIFT_CLI_PRETTY").map(|v| v != "0").unwrap_or(false);
     let request = match cli.command {
+        Commands::Query { query: QueryCommands::Desktop } => {
+            if let Err(error) = desktop::query().and_then(|data| write_json(&data, pretty)) {
+                eprintln!("Failed to query rift-grid desktop: {error}");
+                process::exit(1);
+            }
+            return;
+        }
         Commands::Service { .. } => {
             println!(
                 "service commands have been moved to the `rift-grid` binary. (ie `rift-grid service install`)"
@@ -682,10 +695,7 @@ fn main() {
     match client.send_request(&request) {
         Ok(resp) => match resp {
             RiftResponse::Success { data } => {
-                if let Err(e) = write_json(
-                    &data,
-                    std::env::var("RIFT_CLI_PRETTY").map(|v| v != "0").unwrap_or(false),
-                ) {
+                if let Err(e) = write_json(&data, pretty) {
                     eprintln!("Failed to handle response: {}", e);
                     process::exit(1);
                 }
@@ -818,6 +828,7 @@ fn build_request(command: Commands) -> Result<RiftRequest, String> {
 
 fn build_query_request(query: QueryCommands) -> Result<RiftRequest, String> {
     match query {
+        QueryCommands::Desktop => Err("Desktop combines multiple requests locally".into()),
         QueryCommands::Workspaces {
             scope: SpaceScopeArgs { space_id, display },
         } => match display {

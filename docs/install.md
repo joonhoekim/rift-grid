@@ -212,6 +212,18 @@ On first start rift-grid asks for:
 The entry is for the binary, `~/.local/bin/rift-grid`. Restart it after
 granting either one.
 
+## Inspecting the desktop
+
+Run `rift-grid-cli query desktop` to check connectivity and list windows without
+changing focus. Each entry in the JSON array is a `query displays` record with
+a `workspaces` array for its current macOS Space. It includes the active cell
+even when empty, plus all occupied cells. Use
+`rift-grid-cli query workspaces --display UUID` to include empty destinations.
+Displays are queried in sequence, so check again after moving a window.
+
+Run `rift-grid-cli skill show` for the agent guide bundled with the installed
+CLI. Neither command needs a skill link.
+
 ## A short name, and the agent skill
 
 Both are optional, and both are links that the same command takes away.
